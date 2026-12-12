@@ -970,6 +970,10 @@ static void worker_task(void *arg) {
                 }
             }
         }
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
+        if (loaded && s_have_binding && online && !muse_state_asleep() && !busy() && !cancelled(generation))
+            avatar_cloud_tick();
+#endif
         if (muse_state_asleep() && !atomic_load(&s_jobs)) muse_state_wait_awake(UINT32_MAX);
         else vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -982,7 +986,12 @@ static void worker_kick(void) {
     muse_state_nudge();
     bool expected = false;
     if (!atomic_compare_exchange_strong(&s_worker_busy, &expected, true)) return;
-    if (xTaskCreateWithCaps(worker_task, "muse_avatar", 8192, NULL, 2, NULL, AVATAR_TASK_CAPS) != pdPASS) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
+    const unsigned stack = 16384;
+#else
+    const unsigned stack = 8192;
+#endif
+    if (xTaskCreateWithCaps(worker_task, "muse_avatar", stack, NULL, 2, NULL, AVATAR_TASK_CAPS) != pdPASS) {
         atomic_store(&s_worker_busy, false); atomic_store(&s_status, "No memory");
     }
 }

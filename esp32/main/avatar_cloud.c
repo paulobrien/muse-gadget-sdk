@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+// Runs on the existing personal-avatar worker. No Muse credentials leave
+// the SDK transport. Only an authenticated cache miss can upload an idle MP4.
+#include "avatar_motion_console.h"
+#include "avatar_sync.h"
+#include "avatar_clip_refs.h"
+#include "avatar_request.h"
+#include "config_store.h"
+#include "muse_avatar_motion.h"
+#include "muse_state.h"
+#include "muse_voice.h"
+#include "noise_control.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "esp_timer.h"
+#include "mbedtls/md.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+#define STORE "avatar_cloud"
+#define HEX "0123456789abcdef"
+enum { BLOCK=4096, PARTS=512, CONFIG_BYTES=256 };
+static _Atomic(const char *) state="waiting";
+static atomic_uint received, installed, changes;
+static atomic_int http;
+static atomic_bool writing;
+static unsigned generation;
+static uint8_t source[32], owner[32];
+
+static void hex(char out[65],const uint8_t in[32]) {
+    for(int i=0;i<32;i++)sprintf(out+2*i,"%02x",in[i]);
+}
+// The SDK pack binding includes a rotating refresh token. Pin the persistent
+// credential to the paired VM, while still checking the full binding in flight.
+static bool service_owner(char out[65]) {
+    uint8_t digest[32];
+    char vm[128]={0};
+    if(!noise_ctrl_copy_vm_id(vm,sizeof(vm)) || !vm[0] ||
+       mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),(const uint8_t *)vm,
+                  strlen(vm),digest))return false;
+    hex(out,digest);
+    return true;
+}
+static bool valid(const char *value) {
+    const char prefix[]="muse-avatar-sync.",suffix[]=".workers.dev ";
+    if(strncmp(value,prefix,sizeof(prefix)-1))return false;
+    const char *sub=value+sizeof(prefix)-1;
+    size_t n=strspn(sub,"abcdefghijklmnopqrstuvwxyz0123456789-");
+    if(!n || n>63 || strncmp(sub+n,suffix,sizeof(suffix)-1))return false;
+    const char *key=sub+n+sizeof(suffix)-1;
+    return strlen(key)==64 && strspn(key,HEX)==64;
+}
+bool avatar_cloud_console(const char *line) {
+    if(atomic_load(&writing) && !strncmp(line,"avatar.motion.",14)) {
+        printf("@avatar_install busy\n");
+        return true;
+    }
+    if(strncmp(line,"avatar.cloud",12))return false;
+    bool ok=true;
+    if(!strcmp(line,"avatar.cloud.off")) {
+        ok=config_erase_key(STORE);
+        if(ok) {atomic_fetch_add(&changes,1); state="off";}
+    } else if(!strcmp(line,"avatar.cloud.sync") || !strncmp(line,"avatar.cloud.set=",17)) {
+        if(!strncmp(line,"avatar.cloud.set=",17)) {
+            uint8_t a[32],b[32];
+            char binding[65],config[CONFIG_BYTES];
+            ok=valid(line+17) && avatar_sync_motion_keys(a,b) && service_owner(binding);
+            if(ok) {
+                snprintf(config,sizeof(config),"%s %s",binding,line+17);
+                ok=config_set_str(STORE,config);
+                memset(config,0,sizeof(config));
+            }
+        }
+        if(ok) {
+            state="queued"; http=0; received=0; installed=0;
+            atomic_fetch_add(&changes,1);
+            muse_state_poke();
+            muse_avatar_refresh();
+        }
+    } else if(strcmp(line,"avatar.cloud"))ok=false;
+    printf("@avatar_cloud {\"state\":\"%s\",\"http\":%d,\"received\":%u,\"installed\":%u}\n",
+           ok?atomic_load(&state):"rejected",atomic_load(&http),atomic_load(&received),atomic_load(&installed));
+    return true;
+}
+static bool stop(uintptr_t unused) {
+    (void)unused;
+    uint8_t a[32],b[32];
+    muse_mode_t mode=muse_state_mode(NULL);
+    return generation!=atomic_load(&changes) || !noise_ctrl_is_connected() || muse_voice_in_call() ||
+        mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_THINKING ||
+        !avatar_sync_motion_keys(a,b) || memcmp(a,source,32) || memcmp(b,owner,32);
+}
+static void *alloc(size_t n) {return heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);}
+static void pause_request(void) {vTaskDelay(pdMS_TO_TICKS(20));}
+static const avatar_request_ops_t ops={
+    noise_ctrl_req_open_gadget_api,noise_ctrl_req_cancel,alloc,heap_caps_free,esp_timer_get_time,
+    pause_request,stop,noise_ctrl_req_open_gadget_api_hdr
+};
+static bool identity(avatar_clip_refs_t *refs) {
+    uint8_t key[32];
+    avatar_response_t *r=avatar_request_get(AVATAR_IDENTITY_PATH,NULL,8192,0,&ops);
+    bool ok=r && avatar_clip_refs_parse((const char *)r->body,r->len,refs) &&
+        avatar_clip_source_key(&refs->identity,key) && !memcmp(source,key,32) &&
+        avatar_identity_url_ok(refs->path[MUSE_CLIP_IDLE],sizeof(refs->path[0]));
+    avatar_request_release(r);
+    return ok;
+}
+
+typedef struct {
+    avatar_response_t *part[PARTS];
+    unsigned size;
+} clip_t;
+
+static bool download(clip_t *clip) {
+    avatar_clip_refs_t *refs=alloc(sizeof(*refs));
+    char etag[96]={0},url[512];
+    state="metadata";
+    bool ok=refs && identity(refs);
+    if(ok)strcpy(url,refs->path[MUSE_CLIP_IDLE]);
+    for(unsigned i=0;ok;i++) {
+        state="clip";
+        if(stop(0) || heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<768*1024) {ok=false;break;}
+        char range[48];
+        snprintf(range,sizeof(range),"bytes=%u-%u",i*BLOCK,i*BLOCK+BLOCK-1);
+        const char *headers[]={"Range",range,NULL};
+        avatar_response_t *r=avatar_request_get_status(url,headers,BLOCK,0,&ops);
+        if(r && r->status==416 && i>0) {avatar_request_release(r);break;}
+        if(!r || i>=PARTS || (r->status!=206 && (i || r->status!=200)) ||
+           !r->len || r->len>BLOCK || (i && strcmp(etag,r->etag))) {
+            avatar_request_release(r);
+            ok=false;break;
+        }
+        if(!i)strcpy(etag,r->etag);
+        clip->part[i]=r;
+        clip->size+=r->len;
+        received=clip->size;
+        if(r->status==200 || r->len<BLOCK)break;
+    }
+    // Recheck the still revision after fetching all ranges.
+    ok=ok && clip->size>=12 && identity(refs) && !stop(0);
+    heap_caps_free(refs);
+    return ok;
+}
+static bool install(esp_http_client_handle_t c,int64_t length) {
+    uint8_t *buf=alloc(BLOCK);
+    if(!buf)return false;
+    size_t off=0,size=12;
+    bool begun=false;
+    while(off<size && !stop(0)) {
+        int n=esp_http_client_read(c,(char *)buf+(begun?0:off),size-off>BLOCK?BLOCK:size-off);
+        if(n<=0)break;
+        if(!begun) {
+            off+=n;
+            if(off<12)continue;
+            uint32_t total;
+            memcpy(&total,buf+8,sizeof(total));
+            if(memcmp(buf,"MAVPK01\0",8) || total<94 || total>MUSE_AVATAR_PACK_MAX ||
+               (length>0 && total!=length) || !muse_avatar_motion_install_begin(total))break;
+            begun=true;size=total;
+            if(!muse_avatar_motion_install_chunk(0,buf,12))break;
+        } else {
+            if(!muse_avatar_motion_install_chunk(off,buf,n))break;
+            off+=n;
+        }
+        installed=off;
+    }
+    heap_caps_free(buf);
+    if(begun && off==size && !stop(0))return muse_avatar_motion_install_commit();
+    if(begun)muse_avatar_motion_install_abort();
+    return false;
+}
+
+// Result 404 is reserved for a confirmed cache miss.
+static int exchange_pack(const char *url,const char *auth,clip_t *clip) {
+    esp_http_client_config_t cfg={
+        .url=url,.crt_bundle_attach=esp_crt_bundle_attach,.disable_auto_redirect=true,
+        .timeout_ms=clip?50000:12000,.buffer_size=4096,.buffer_size_tx=1024,
+        .method=clip?HTTP_METHOD_PUT:HTTP_METHOD_GET
+    };
+    state=clip?"upload":"lookup";
+    http=0;
+    esp_http_client_handle_t c=esp_http_client_init(&cfg);
+    if(!c)return 0;
+    int result=0;
+    if(esp_http_client_set_header(c,"Authorization",auth)!=ESP_OK ||
+       (clip && esp_http_client_set_header(c,"Content-Type","video/mp4")!=ESP_OK) ||
+       stop(0) || esp_http_client_open(c,clip?clip->size:0)!=ESP_OK)goto done;
+    for(unsigned i=0;clip && i<PARTS && clip->part[i];i++) {
+        avatar_response_t *r=clip->part[i];
+        for(size_t sent=0;sent<r->len;) {
+            if(stop(0))goto done;
+            int n=esp_http_client_write(c,(char *)r->body+sent,r->len-sent);
+            if(n<=0)goto done;
+            sent+=n;
+        }
+        avatar_request_release(r);
+        clip->part[i]=NULL;
+    }
+    if(clip)state="converting";
+    int64_t len=esp_http_client_fetch_headers(c);
+    if(len<0 || stop(0))goto done;
+    int status=esp_http_client_get_status_code(c);
+    http=status;
+    if(status==404)result=404;
+    if(status==200) {
+        state="install";
+        writing=true;
+        if(install(c,len))result=200;
+        writing=false;
+    }
+done:
+    esp_http_client_cleanup(c);
+    return result;
+}
+static bool sync_pack(char *host) {
+    char *key=strchr(host,' ');
+    *key++=0;
+    char url[208],auth[72],hash[65];
+    hex(hash,source);
+    // valid() bounds the workers.dev hostname to 92 characters.
+    snprintf(url,sizeof(url),"https://%.92s/v1/idle/%s",host,hash);
+    snprintf(auth,sizeof(auth),"Bearer %.64s",key);
+    int status=exchange_pack(url,auth,NULL);
+    if(status==404 && !stop(0)) {
+        clip_t *clip=heap_caps_calloc(1,sizeof(*clip),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if(clip) {
+            if(download(clip))status=exchange_pack(url,auth,clip);
+            for(unsigned i=0;i<PARTS;i++)avatar_request_release(clip->part[i]);
+            heap_caps_free(clip);
+        }
+    }
+    memset(auth,0,sizeof(auth));
+    return status==200;
+}
+void avatar_cloud_tick(void) {
+    static bool seen,force;
+    static int64_t retry;
+    static unsigned delay=60;
+    uint8_t a[32],b[32];
+    if(!avatar_sync_motion_keys(a,b))return;
+    unsigned current=atomic_load(&changes);
+    if(current!=generation) {generation=current;force=true;seen=false;}
+    if(!seen || memcmp(source,a,32) || memcmp(owner,b,32)) {
+        memcpy(source,a,32);memcpy(owner,b,32);
+        seen=true;retry=0;delay=60;
+    }
+    if(esp_timer_get_time()<retry)return;
+    retry=INT64_MAX;
+    char config[CONFIG_BYTES]={0},binding[65];
+    if(!service_owner(binding)) {
+        retry=esp_timer_get_time()+15000000;
+        state="waiting";
+        return;
+    }
+    if(!config_get_str(STORE,config,sizeof(config)) || strlen(config)<66 ||
+       memcmp(config,binding,64) || config[64]!=' ' || !valid(config+65)) {
+        state="off";force=false;return;
+    }
+    if(!force && muse_avatar_motion_cached(source,owner)) {state="current";return;}
+    received=0;installed=0;http=0;
+    bool ok=sync_pack(config+65);
+    memset(config,0,sizeof(config));
+    if(generation!=atomic_load(&changes))return;
+    if(ok) {state="installed";force=false;}
+    else {
+        state=stop(0)?"paused":"retry";
+        retry=esp_timer_get_time()+(int64_t)delay*1000000;
+        delay=delay<900?delay*2:1800;
+    }
+}

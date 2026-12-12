@@ -557,6 +557,7 @@ bool config_clear_pairing(void) {
         "mg_proof_k",
         "node_id",       // goes with the tokens it names
         "avatar_vm",     // avatar sync's VM: every image erases it, whether or not it syncs the avatar
+        "avatar_cloud",  // private conversion service belongs to the paired owner
         "tok_exp",
         "tok_update",
         // A token-only setup's mark that it skipped Wi-Fi: the setup's, not the network's. Kept, a clean-up that keeps

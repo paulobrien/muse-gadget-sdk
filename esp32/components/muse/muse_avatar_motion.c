@@ -140,6 +140,13 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     return data;
 #endif
 }
+bool muse_avatar_motion_cached(const uint8_t source[32],const uint8_t binding[32]) {
+    muse_avatar_pack_t pack;
+    uint8_t *bytes=load_pack(source,binding,&pack);
+    if(!bytes)return false;
+    heap_caps_free(bytes);
+    return true;
+}
 static uint16_t rgb(int y,int u,int v) {
     int c=298*(y-16),r=(c+409*(v-128)+128)>>8,g=(c-100*(u-128)-208*(v-128)+128)>>8,b=(c+516*(u-128)+128)>>8;
     r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;
@@ -345,7 +352,8 @@ static void upload_expire(TimerHandle_t timer) {
 }
 void muse_avatar_motion_install_abort(void) {upload_lock();upload_release();upload_unlock();}
 bool muse_avatar_motion_install_begin(size_t size) {
-    upload_lock();upload_release();
+    upload_lock();
+    if(s_upload) {upload_unlock();return false;}
     bool ok=size>=64 && size<=MUSE_AVATAR_PACK_MAX && !voice_busy() &&
         keys(s_upload_source,s_upload_binding,&s_upload_epoch) && muse_avatar_files_mount() &&
         heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=size+RESERVE && muse_avatar_files_space(size+32+64*1024);

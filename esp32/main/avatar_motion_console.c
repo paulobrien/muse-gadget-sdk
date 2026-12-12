@@ -41,7 +41,7 @@ static bool stop(uintptr_t unused) {
 }
 static void yield(void) {vTaskDelay(pdMS_TO_TICKS(20));}
 static const avatar_request_ops_t ops={noise_ctrl_req_open_gadget_api,noise_ctrl_req_cancel,alloc,heap_caps_free,esp_timer_get_time,yield,stop,NULL};
-static bool source_key(const avatar_identity_t *id,uint8_t key[32]) {
+bool avatar_clip_source_key(const avatar_identity_t *id,uint8_t key[32]) {
     mbedtls_md_context_t ctx;mbedtls_md_init(&ctx);
     bool ok=!mbedtls_md_setup(&ctx,mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),0) && !mbedtls_md_starts(&ctx) &&
         !mbedtls_md_update(&ctx,(const uint8_t *)id->path,avatar_identity_source_len(id->path)) &&
@@ -81,7 +81,7 @@ static void export_task(void *arg) {
         }
         avatar_request_release(r);
         if(ok) {
-            if(source_key(&s_refs->identity,s_key) && same_source()) {
+            if(avatar_clip_source_key(&s_refs->identity,s_key) && same_source()) {
                 unsigned mask=0;char hex[65];
                 for(unsigned i=0;i<MUSE_AVATAR_CLIPS;i++) if(s_refs->path[i][0])mask|=1u<<i;
                 for(unsigned i=0;i<32;i++)sprintf(hex+i*2,"%02x",s_key[i]);
@@ -120,6 +120,9 @@ static void export_task(void *arg) {
     fflush(stdout);atomic_store(&s_busy,false);vTaskDeleteWithCaps(NULL);
 }
 bool avatar_motion_console(const char *line) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    if(avatar_cloud_console(line))return true;
+#endif
     /* Explicit maintenance activity keeps the inactivity timer alive, but a
      * status poll never wakes the display or overrides deliberate sleep. */
     if(!strncmp(line,"avatar.motion.",14) || !strcmp(line,"avatar.assets") || !strncmp(line,"avatar.asset=",13)) muse_state_poke();

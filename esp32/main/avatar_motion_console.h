@@ -10,4 +10,9 @@
  */
 #pragma once
 #include <stdbool.h>
+#include "avatar_identity.h"
+#include <stdint.h>
+bool avatar_clip_source_key(const avatar_identity_t *id,uint8_t key[32]);
+void avatar_cloud_tick(void);
+bool avatar_cloud_console(const char *line);
 bool avatar_motion_console(const char *line);
