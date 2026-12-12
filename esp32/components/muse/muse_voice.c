@@ -1303,13 +1303,19 @@ __attribute__((unused)) static void make_happy(void)   /* unused without musegad
     muse_state_make_happy();
 }
 
-static void go_idle(const char *caption)
+static void go_idle_for(const char *caption, uint32_t hint_ms)
 {
     muse_state_poke();   /* the reading clock starts when the turn ends, not at the press (#286) */
     muse_state_set_progress(0);
     set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("%s", caption);
+    if (hint_ms) muse_state_set_hint_for(caption, hint_ms);
+    else muse_state_set_caption("%s", caption);
     s_fail_caption = false;   /* a newer caption replaces a failed turn's */
+}
+
+static void go_idle(const char *caption)
+{
+    go_idle_for(caption, 0);
 }
 
 /* Errors and status stay up; a press too short to count only needs a hint,
@@ -2269,7 +2275,13 @@ static void run_call(bool ptt, size_t waking_chunks)
 #endif
     muse_state_set_level(0);
     s_monitor_db = -100.0f;
-    if (!atomic_load(&s_shutdown)) go_idle(ended && text[0] ? text : "Call ended");
+    if (!atomic_load(&s_shutdown)) {
+        const char *caption = ended && text[0] ? text : "Call ended";
+        /* Expire only the normal hang-up notice. Keep failure details readable. */
+        bool hangup = !strcmp(caption, muse_vc_end_caption(MUSE_VC_END_LOCAL)) ||
+                      !strcmp(caption, "Call ended");
+        go_idle_for(caption, hangup ? 10000 : 0);
+    }
     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
     atomic_store(&s_ptt_call, false);
 }
