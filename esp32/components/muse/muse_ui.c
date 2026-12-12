@@ -551,6 +551,9 @@ static bool s_caption_shown;
 static lv_obj_t *s_state_lbl;
 static lv_obj_t *s_name_lbl;    /* this gadget's own name, to tell it from the next one */
 static lv_obj_t *s_power_lbl;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+static lv_obj_t *s_charge_icon;
+#endif
 static lv_obj_t *s_caption_lbl;
 static lv_obj_t *s_reply_lbl;   /* full layout: the reply's page while answering */
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
@@ -1378,6 +1381,30 @@ static void build_speaker(lv_obj_t *face, int x, int y)
     show_speaker(muse_settings_speaker_on());
 }
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+static void build_power_badge(lv_obj_t *face, int x, int y)
+{
+    lv_obj_t *badge = lv_obj_create(face);
+    lv_obj_remove_style_all(badge);
+    lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(badge, SPEAKER_PX, SPEAKER_PX);
+    lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+    muse_theme_set_style_bg_color(badge, lv_color_hex(COLOR_METER_OFF), 0);
+    lv_obj_align(badge, LV_ALIGN_CENTER, x, y);
+
+    /* Move the existing readout out of the connectivity row. */
+    lv_obj_set_parent(s_power_lbl, badge);
+    lv_obj_set_style_text_font(s_power_lbl, &lv_font_montserrat_20, 0);
+    muse_theme_set_style_text_color(s_power_lbl, lv_color_hex(COLOR_CAPTION), 0);
+    lv_obj_center(s_power_lbl);
+    s_charge_icon = make_label(badge, &lv_font_montserrat_14, COLOR_APPROVAL);
+    lv_label_set_text(s_charge_icon, LV_SYMBOL_CHARGE);
+    lv_obj_align(s_charge_icon, LV_ALIGN_CENTER, 0, 14);
+    lv_obj_add_flag(s_charge_icon, LV_OBJ_FLAG_HIDDEN);
+}
+#endif
+
 static void set_canvas_px(int px)
 {
     if ((int)s_muse_src.header.w == px) {
@@ -1675,6 +1702,9 @@ static void build_answer(lv_obj_t *face, int ring_in)
 
     if (muse_board->touch && !muse_board->rim_controls && !s_home) {
         build_speaker(face, spk_x, spk_y);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+        build_power_badge(face, -spk_x, spk_y);
+#endif
     }
 
     /* Out of the way while a page is up: the mode name, where Muse was. On
@@ -3592,6 +3622,21 @@ static void update_power(float now)
 
     muse_power_t p = muse_state_power();
     char buf[32];
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    if (s_charge_icon) {
+        if (p.battery_pct < 0) strlcpy(buf, p.usb ? "USB" : "--", sizeof(buf));
+        else snprintf(buf, sizeof(buf), "%d%%", p.battery_pct);
+        if (strcmp(buf, lv_label_get_text(s_power_lbl)) != 0) {
+            lv_label_set_text(s_power_lbl, buf);
+        }
+        bool charging = p.charging && p.battery_pct >= 0;
+        if (charging == lv_obj_has_flag(s_charge_icon, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_set_flag(s_charge_icon, LV_OBJ_FLAG_HIDDEN, !charging);
+            lv_obj_align(s_power_lbl, LV_ALIGN_CENTER, 0, charging ? -6 : 0);
+        }
+        return;
+    }
+#endif
     if (p.battery_pct < 0) {
         strlcpy(buf, p.usb ? (s_small ? "USB" : muse_lang_status("USB power")) : "", sizeof(buf));
     } else if (s_small) {
