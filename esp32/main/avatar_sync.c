@@ -56,6 +56,14 @@
 #include <string.h>
 
 #define IDENTITY_MAX 8192
+/* On the S3 1.8 with live calls, the 466px raw still, matted copy and alpha
+ * leave less than the animation decoder's startup reserve. Bound only the
+ * local decode. Keep the server rendition, identity and asset bindings. */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_REALTIME_VOICE && CONFIG_MUSE_AVATAR_ANIMATIONS
+#define LOCAL_STILL_EDGE 224
+#else
+#define LOCAL_STILL_EDGE AVATAR_WEBP_MAX_EDGE
+#endif
 static atomic_bool s_probe_busy;
 static atomic_uint s_source;
 static atomic_uint s_generation = 1, s_jobs;
@@ -576,6 +584,11 @@ static bool cache_load(void) {
     uint32_t newest;
     int slot = cache_loadable(&h, &pixels, &newest);
     if (slot < 0) return false;
+    /* Fetch a smaller still before replacing a previous build's larger cache. */
+    if (h.width > LOCAL_STILL_EDGE || h.height > LOCAL_STILL_EDGE) {
+        muse_webp_free(pixels);
+        return false;
+    }
     s_cache_newest = newest;
     avatar_cache_identity_read(CACHE_META, &h);
     image_t *image = new_image(pixels, h.width, h.height, content_epoch);
@@ -665,7 +678,7 @@ static bool cache_retry(const avatar_identity_t *identity, unsigned generation) 
 static int decode_still(const uint8_t *bytes, size_t len, size_t budget, uint32_t content_epoch, image_t **out) {
     avatar_webp_result_t decoded;
     *out = NULL;
-    bool ok = avatar_webp_decode(bytes, len, AVATAR_WEBP_MAX_EDGE, budget, &decoded);
+    bool ok = avatar_webp_decode(bytes, len, LOCAL_STILL_EDGE, budget, &decoded);
     if (!ok) {
         atomic_store(&s_last_peak, decoded.peak_bytes + len + AVATAR_WORKSPACE);
         ESP_LOGW("link.avatar", "decode %s; peak=%u", decoded.error, (unsigned)decoded.peak_bytes);
