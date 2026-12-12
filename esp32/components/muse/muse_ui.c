@@ -687,7 +687,17 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
  * each with its own open decoder, so each one takes its own strip: with one
  * shared strip, a tile blended rows the other had just scaled into it.
  */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* Keep the native progress arc below Muse. Black video backgrounds include
+ * a small amount of compression noise. The separate mic overlay is unchanged. */
+#define MUSE_RING_BEHIND 1
+#define MUSE_STRIP_FORMAT LV_COLOR_FORMAT_RGB565A8
+#define STRIP_ROWS 10   /* A8 plus RGB fits the original 16-row RGB allocation. */
+#else
+#define MUSE_RING_BEHIND 0
+#define MUSE_STRIP_FORMAT LV_COLOR_FORMAT_RGB565
 #define STRIP_ROWS 16
+#endif
 #define STRIPS LV_DRAW_SW_DRAW_UNIT_CNT
 
 #define MUSE_PIXEL_MAX_PX 512   /* muse_pixel_set_size's cap */
@@ -792,7 +802,18 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
     }
     int32_t y2 = LV_MIN(y1 + STRIP_ROWS - 1, full->y2);
     int32_t w = lv_area_get_width(full);
-    lv_draw_buf_t *buf = lv_draw_buf_reshape(dsc->user_data, LV_COLOR_FORMAT_RGB565, w, y2 - y1 + 1, LV_STRIDE_AUTO);
+    lv_color_format_t format = LV_COLOR_FORMAT_RGB565;
+#if MUSE_RING_BEHIND
+    /* The 360 px ring has a 6 px stroke. Only strips reaching its inner
+     * edge need blending. Keep a small margin for rounding and antialiasing. */
+    const int mid = (int)dsc->header.w / 2;
+    const int cy = mid - s_muse_y;
+    const int dx = LV_MAX(LV_ABS(full->x1 - mid), LV_ABS(full->x2 - mid));
+    const int dy = LV_MAX(LV_ABS(y1 - cy), LV_ABS(y2 - cy));
+    const int inner = LV_MIN(s_w, s_h) / 2 - 13;
+    if (s_ring && dx * dx + dy * dy >= inner * inner) format = MUSE_STRIP_FORMAT;
+#endif
+    lv_draw_buf_t *buf = lv_draw_buf_reshape(dsc->user_data, format, w, y2 - y1 + 1, LV_STRIDE_AUTO);
     if (!buf) {
         return LV_RESULT_INVALID;
     }
@@ -825,6 +846,26 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
     if (!personal)
 #endif
         muse_pixel_scale((uint16_t *)buf->data, buf->header.stride / sizeof(uint16_t), full->x1, full->x2, y1, y2);
+#if MUSE_RING_BEHIND
+    if (format == LV_COLOR_FORMAT_RGB565A8) {
+        const int stride = buf->header.stride / 2;
+        uint8_t *alpha = buf->data + buf->header.stride * buf->header.h;
+        for (int y = y1; y <= y2; y++) {
+            const uint16_t *rgb = (const uint16_t *)buf->data + (y - y1) * stride;
+            uint8_t *a = alpha + (y - y1) * stride;
+            memset(a, 255, stride);
+            const int half = muse_ring_inner_width(inner, LV_ABS(y - cy));
+            if (half > dx) continue;
+            /* Expose the backing arc through near-black canvas pixels only.
+             * All foreground colours, including the moving hand, stay opaque. */
+            for (int x = full->x1; x <= full->x2; x++) {
+                if (x > mid - half && x < mid + half) { x = mid + half - 1; continue; }
+                int col = x - full->x1;
+                if ((rgb[col] & 0xf79eu) == 0) a[col] = 0;
+            }
+        }
+    }
+#endif
     area->x1 = full->x1;
     area->x2 = full->x2;
     area->y1 = y1;
@@ -854,7 +895,7 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
 static void muse_image_init(void)
 {
     s_muse_src.header.magic = LV_IMAGE_HEADER_MAGIC;
-    s_muse_src.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_muse_src.header.cf = MUSE_STRIP_FORMAT;
     s_muse_src.header.w = s_canvas_px;
     s_muse_src.header.h = s_canvas_px;
     s_muse_src.header.stride = s_canvas_px * sizeof(uint16_t);
@@ -862,7 +903,7 @@ static void muse_image_init(void)
     muse_pixel_set_size(s_canvas_px);
 
     for (int i = 0; i < STRIPS; i++) {
-        s_strips[i] = lv_draw_buf_create(s_canvas_px, STRIP_ROWS, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+        s_strips[i] = lv_draw_buf_create(s_canvas_px, STRIP_ROWS, MUSE_STRIP_FORMAT, LV_STRIDE_AUTO);
         assert(s_strips[i]);
     }
     lv_image_decoder_t *dec = lv_image_decoder_create();
@@ -2107,7 +2148,7 @@ static void build_screen(void)
     if (muse_board->touch && muse_board->audio_init && !s_home) {   /* not on the v1.0 home: see build_screen's face */
         lv_obj_add_event_cb(s_canvas, on_volume_swipe, LV_EVENT_ALL, NULL);
     }
-    if (s_ring) {
+    if (s_ring && !MUSE_RING_BEHIND) {
         /* The canvas's black corners reach the bezel; keep the ring on top. */
         lv_obj_move_foreground(s_ring);
     }
