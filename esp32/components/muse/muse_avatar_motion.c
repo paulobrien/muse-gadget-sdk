@@ -145,13 +145,59 @@ static uint16_t rgb(int y,int u,int v) {
     r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;
     return (uint16_t)(((r&248)<<8)|((g&252)<<3)|(b>>3));
 }
-static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* The S3-18 canvas is black. A paused call can keep the last video frame,
+ * so composite its white surround before publication, never in the UI. */
+static inline bool paper_white(uint16_t p) {
+    return (p>>11)>=29 && ((p>>5)&63)>=58 && (p&31)>=29;
+}
+static inline void visit_white(uint16_t *p,uint16_t *queue,unsigned *tail,unsigned i) {
+    if(paper_white(p[i])) {
+        p[i]=0; /* Mark on enqueue so no pixel can enter the queue twice. */
+        queue[(*tail)++]=(uint16_t)i;
+    }
+}
+static void black_surround(uint16_t *p,unsigned w,unsigned h,uint16_t *queue) {
+    /* Pack validation caps both dimensions at 240, so every index fits. */
+    unsigned n=w*h;
+    if(!paper_white(p[0]) || !paper_white(p[w-1]) ||
+       !paper_white(p[n-w]) || !paper_white(p[n-1])) return;
+    unsigned white=0;
+    for(unsigned x=0;x<w;x++) white+=paper_white(p[x])+paper_white(p[n-w+x]);
+    for(unsigned y=1;y+1<h;y++) white+=paper_white(p[y*w])+paper_white(p[y*w+w-1]);
+    /* Leave room for a character overlapping the lower edge. */
+    if(white*4 < 3*(2*w+2*h-4)) return;
+    unsigned tail=0;
+    for(unsigned x=0;x<w;x++) {
+        visit_white(p,queue,&tail,x);
+        visit_white(p,queue,&tail,n-w+x);
+    }
+    for(unsigned y=1;y+1<h;y++) {
+        visit_white(p,queue,&tail,y*w);
+        visit_white(p,queue,&tail,y*w+w-1);
+    }
+    for(unsigned head=0;head<tail;head++) {
+        unsigned i=queue[head],x=i%w;
+        if(x) visit_white(p,queue,&tail,i-1);
+        if(x+1<w) visit_white(p,queue,&tail,i+1);
+        if(i>=w) visit_white(p,queue,&tail,i-w);
+        if(i+w<n) visit_white(p,queue,&tail,i+w);
+    }
+}
+#endif
+static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch,uint8_t *scratch) {
     if(!pic->y || !pic->u || !pic->v || pic->w!=w || pic->h!=h || pic->y_stride<w || pic->c_stride<w/2) return NULL;
     frame_t *f=heap_caps_calloc(1,sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     uint16_t *pixels=f?heap_caps_malloc((size_t)w*h*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
     if(!pixels) {heap_caps_free(f);return NULL;}
     for(int y=0;y<h;y++) for(int x=0;x<w;x++)
         pixels[(size_t)y*w+x]=rgb(pic->y[(size_t)y*pic->y_stride+x],pic->u[(size_t)(y/2)*pic->c_stride+x/2],pic->v[(size_t)(y/2)*pic->c_stride+x/2]);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
+    /* The decoder input can be reused after copying the complete picture. */
+    black_surround(pixels,w,h,(uint16_t *)scratch);
+#else
+    (void)scratch;
+#endif
     f->view=(muse_avatar_image_t){.data={pixels,w,h},.revision=++s_revision,.release=release_frame};
     f->refs=1;f->clip=clip;f->epoch=epoch;return f;
 }
@@ -167,6 +213,7 @@ static void run(void *arg) {
         if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
         if(wanted_epoch!=epoch) {
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
+            heap_caps_free(scratch);scratch=NULL;
             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
             bytes=load_pack(source,binding,&pack);
             if(!bytes) {atomic_store(&s_failed,true);break;}
@@ -192,7 +239,12 @@ static void run(void *arg) {
             muse_vdec_close(dec);dec=NULL;
             if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+768*1024 ||
                heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) break;
-            if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+            size_t workspace=MUSE_AVATAR_FRAME_MAX;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
+            size_t queue_bytes=(size_t)pack.width*pack.height*sizeof(uint16_t);
+            if(queue_bytes>workspace)workspace=queue_bytes;
+#endif
+            if(!scratch) scratch=heap_caps_malloc(workspace,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!scratch) {atomic_store(&s_failed,true);break;}
             dec=muse_vdec_open(MUSE_VIDEO_CODEC_H264,pack.width,pack.height);
             if(!dec) {atomic_store(&s_failed,true);break;}
@@ -221,7 +273,7 @@ static void run(void *arg) {
             atomic_fetch_add(&s_skipped,1);due+=1000000/pack.fps;
             vTaskDelay(pdMS_TO_TICKS(1));continue;
         }
-        frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch);
+        frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch,scratch);
         if(!f) {atomic_store(&s_failed,true);break;}
         unsigned elapsed=(unsigned)(esp_timer_get_time()-started);
         atomic_store(&s_dec_us,elapsed);if(elapsed>atomic_load(&s_peak_us)) atomic_store(&s_peak_us,elapsed);
