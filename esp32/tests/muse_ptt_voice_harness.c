@@ -190,6 +190,7 @@ void muse_state_set_caption(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
 }
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
+void muse_state_set_hint_for(const char *text,uint32_t duration_ms) { (void)duration_ms; muse_state_set_hint(text); }
 void muse_state_poke(void) { ++pokes; poked_us=clock_us; }
 static int nudges;
 void muse_state_nudge(void) { nudges++; }
