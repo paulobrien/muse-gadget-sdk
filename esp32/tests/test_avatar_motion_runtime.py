@@ -74,8 +74,8 @@ static void (*queued)(void *);
 struct muse_vdec {int width,height;};
 static uint8_t y_plane[240*240],uv_plane[120*120];
 muse_mode_t muse_state_mode(float *time) {(void)time;return mode;}
-bool muse_state_asleep(void) {return false;}
-bool muse_voice_in_call(void) {return scenario==7;}
+bool muse_state_asleep(void) {return scenario==14 && decoded>=4;}
+bool muse_voice_in_call(void) {return scenario==7 || scenario>=10;}
 int64_t esp_timer_get_time(void) {return clock_us;}
 muse_avatar_source_t muse_avatar_source(void) {return selected;}
 bool muse_avatar_personal_allowed(void) {return selected==MUSE_AVATAR_PERSONAL;}
@@ -104,6 +104,14 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t 
 }
 void vTaskDelay(TickType_t ticks) {
     clock_us+=(int64_t)ticks*1000;
+    if(scenario>=10) {
+        assert(clock_us<5000000);
+        atomic_store(&s_last_ui,clock_us);
+        if(decoded>=5)mode=MUSE_MODE_SPEAKING;
+        if(scenario==13 && decoded>=9)mode=MUSE_MODE_IDLE;
+        if(decoded>=15)selected=MUSE_AVATAR_BUILTIN;
+        return;
+    }
     if(!phase && atomic_load(&s_frames)==3) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
         if(scenario==3 || scenario==7)mode=MUSE_MODE_SPEAKING;
@@ -127,9 +135,28 @@ static void start_worker(void) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);scenario=atoi(argv[1]);if(scenario==2)decode_cost=70000;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    assert(call_fps()==8 && !muse_avatar_motion_set_call_fps(9));
+    if(scenario==7)assert(muse_avatar_motion_set_call_fps(0));
+    if(scenario>=10)mode=MUSE_MODE_LISTENING;
+    if(scenario==11)assert(muse_avatar_motion_set_call_fps(6));
+    if(scenario==12)decode_cost=150000;
+#endif
     if(scenario==8)decode_cost=150000; /* over two frame intervals: decoding never catches up */
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
     start_worker();assert(opens==closes && !atomic_load(&s_running));
+    if(scenario>=10 && scenario<=13) {
+        assert(decoded==15 && !allocations && !s_frame && !atomic_load(&s_errors));
+        int min_us=scenario==11?166666:scenario==12?170000:125000;
+        int count=scenario==13?9:15;
+        assert(atomic_load(&s_call_frames)==(unsigned)count);
+        for(int i=1;i<count;i++)assert(starts[i]-starts[i-1]>=min_us && starts[i]-starts[i-1]<min_us+3000);
+        if(scenario==13)assert(starts[14]-starts[11]<230000); /* back to normal idle */
+    }
+    if(scenario==14) {
+        assert(decoded==4 && s_frame && !atomic_load(&s_loaded));
+        muse_avatar_motion_enable(false);assert(!allocations);
+    }
     if(scenario==0) {assert(pause_ticks==3 && opens==1 && decoded==6 && !s_frame && !allocations);}
     if(scenario==2) {assert(decoded==6 && starts[1]-starts[0]<80000 && atomic_load(&s_late)>0 && !allocations);}
     if(scenario==6) {assert(decoded>6 && atomic_load(&s_skipped)>0 && !allocations);}
@@ -238,13 +265,14 @@ class AvatarMotionRuntime(unittest.TestCase):
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             (stage / 'pack.dat').write_bytes(bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8}))
             exe = str(stage / 'motion')
-            subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
-                '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
-                *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-            for scenario in range(10):
-                with self.subTest(scenario=scenario):
-                    subprocess.run([exe, str(scenario)], check=True, timeout=10,
-                        env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+            for s318 in (0, 1):
+                subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', f'-DCONFIG_MUSE_BOARD_WAVESHARE_S3_18={s318}', '-D_POSIX_C_SOURCE=200809L',
+                    '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
+                    *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
+                for scenario in range(15 if s318 else 10):
+                    with self.subTest(scenario=scenario,s318=s318):
+                        subprocess.run([exe, str(scenario)], check=True, timeout=10,
+                            env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 
     def test_s318_workspace(self):
         """The matte queue and decoder reuse scratch. Count the larger one exactly once."""

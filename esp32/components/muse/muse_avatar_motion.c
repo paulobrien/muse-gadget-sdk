@@ -58,6 +58,25 @@ void muse_avatar_motion_seen(uint32_t revision) {
 }
 static atomic_uint s_frames,s_errors,s_dec_us,s_peak_us,s_loaded,s_allocated,s_late,s_decoded,s_skipped;
 static atomic_uint s_coverage;
+static atomic_uint s_call_frames;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+/* Volatile trial setting. Zero restores the usual audio-only pause. */
+static atomic_uint s_call_fps=8;
+bool muse_avatar_motion_set_call_fps(unsigned fps) {
+    if(fps!=0 && fps!=6 && fps!=8)return false;
+    atomic_store(&s_call_fps,fps);
+    return true;
+}
+static unsigned call_fps(void) {return atomic_load(&s_call_fps);}
+#else
+static unsigned call_fps(void) {return 0;}
+#endif
+static bool voice_phase(muse_mode_t mode) {
+    return mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING;
+}
+static unsigned voice_rate(muse_mode_t mode) {
+    return voice_phase(mode) && muse_voice_in_call()?call_fps():0;
+}
 static uint8_t *s_upload;
 static size_t s_upload_size,s_upload_offset;
 static uint8_t s_upload_source[32],s_upload_binding[32];
@@ -236,7 +255,7 @@ static void run(void *arg) {
     uint8_t source[32],binding[32];unsigned epoch=0;
     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
-    int64_t due=0,paused_since=0,last_pub=0;
+    int64_t due=0,paused_since=0,last_pub=0,voice_next=0;
     bool idle_stop=false;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
@@ -252,8 +271,9 @@ static void run(void *arg) {
         int want=atomic_load(&s_want);
         int64_t now=esp_timer_get_time();
         muse_mode_t mode=muse_state_mode(NULL);
+        unsigned fps=voice_rate(mode);
         bool paused=muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
-                    mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_OFF || atomic_load(&s_installing);
+                    (voice_phase(mode) && !fps) || mode==MUSE_MODE_OFF || atomic_load(&s_installing);
         if(paused) {
             if(!paused_since)paused_since=now;
             /* Freeze in place during a short trip to Settings. Retain the
@@ -264,6 +284,17 @@ static void run(void *arg) {
         if(paused_since)due=now;
         paused_since=0;
         if(want>=MUSE_AVATAR_CLIPS || !(pack.coverage&(1u<<want))) {vTaskDelay(pdMS_TO_TICKS(40));continue;}
+        /* Pace the decoder itself. Discarding RGB output alone still costs
+         * a full H.264 decode. Keep every reference and slow the source clock.
+         * Check again in at most 20 ms for sleep, a new clip or a voice change. */
+        if(fps && now<voice_next) {
+            int64_t ms=(voice_next-now+999)/1000;
+            TickType_t ticks=pdMS_TO_TICKS(ms>20?20:ms);
+            vTaskDelay(ticks?ticks:1);
+            continue;
+        }
+        if(fps || voice_next)due=0;
+        if(!fps)voice_next=0;
         if(want!=clip || !dec) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
@@ -308,12 +339,23 @@ static void run(void *arg) {
         if(!f) {atomic_store(&s_failed,true);break;}
         unsigned elapsed=(unsigned)(esp_timer_get_time()-started);
         atomic_store(&s_dec_us,elapsed);if(elapsed>atomic_load(&s_peak_us)) atomic_store(&s_peak_us,elapsed);
+        if(fps) {
+            /* Never accelerate a slower pack or chase a missed deadline.
+             * Give audio at least 20 ms of decoder downtime after a slow frame. */
+            unsigned rate=fps<pack.fps?fps:pack.fps;
+            voice_next=started+1000000/rate;
+            int64_t rest=esp_timer_get_time()+20000;
+            if(voice_next<rest)voice_next=rest;
+        }
         /* Keep the source timeline. The next iteration can decode an overdue
          * reference without converting it, rather than stretching the clip. */
-        if(esp_timer_get_time()>due)atomic_fetch_add(&s_late,1);
+        if(!fps && esp_timer_get_time()>due)atomic_fetch_add(&s_late,1);
         while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip)
             vTaskDelay(pdMS_TO_TICKS(2));
-        if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();}
+        if(current(epoch) && atomic_load(&s_want)==clip) {
+            publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();
+            if(fps)atomic_fetch_add(&s_call_frames,1);
+        }
         else release_frame(&f->view);
         due+=1000000/pack.fps;
         atomic_store(&s_allocated,(unsigned)pack.size+(unsigned)pack.width*pack.height*2);
@@ -338,7 +380,8 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
     if(pose->mode==MUSE_MODE_IDLE && pose->happy<=0.01f && esp_timer_get_time()<atomic_load(&s_preview_until)) clip=(int)atomic_load(&s_preview);
     atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
-    if(pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING || pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
+    if((voice_phase(pose->mode) && !voice_rate(pose->mode)) ||
+       pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
     if(bound && !atomic_load(&s_failed) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
         bool expected=false;
@@ -357,9 +400,9 @@ void muse_avatar_motion_status(void) {
     unsigned retained=s_frame?(unsigned)s_frame->view.data.width*s_frame->view.data.height*2:0;
     unsigned revision=s_frame?s_frame->view.revision:0;
     portEXIT_CRITICAL(&s_guard);
-    printf("@avatar_motion {\"enabled\":%s,\"running\":%s,\"failed\":%s,\"coverage\":%u,\"clip\":%d,\"frames\":%u,\"ui_frames\":%u,\"decode_us\":%u,\"peak_decode_us\":%u,\"errors\":%u,\"pack_bytes\":%u,\"pack_frame_bytes\":%u,\"upload_bytes\":%u,\"retained_bytes\":%u,\"frame_revision\":%u,\"late_frames\":%u,\"decoded_frames\":%u,\"skipped_frames\":%u,\"parity_complete\":false}\n",
+    printf("@avatar_motion {\"enabled\":%s,\"running\":%s,\"failed\":%s,\"coverage\":%u,\"clip\":%d,\"frames\":%u,\"ui_frames\":%u,\"decode_us\":%u,\"peak_decode_us\":%u,\"errors\":%u,\"pack_bytes\":%u,\"pack_frame_bytes\":%u,\"upload_bytes\":%u,\"retained_bytes\":%u,\"frame_revision\":%u,\"late_frames\":%u,\"decoded_frames\":%u,\"skipped_frames\":%u,\"call_fps\":%u,\"call_frames\":%u,\"parity_complete\":false}\n",
         atomic_load(&s_enabled)?"true":"false",atomic_load(&s_running)?"true":"false",atomic_load(&s_failed)?"true":"false",
-        atomic_load(&s_coverage),atomic_load(&s_want),atomic_load(&s_frames),atomic_load(&s_ui_frames),atomic_load(&s_dec_us),atomic_load(&s_peak_us),atomic_load(&s_errors),atomic_load(&s_loaded),atomic_load(&s_allocated),upload,retained,revision,atomic_load(&s_late),atomic_load(&s_decoded),atomic_load(&s_skipped));
+        atomic_load(&s_coverage),atomic_load(&s_want),atomic_load(&s_frames),atomic_load(&s_ui_frames),atomic_load(&s_dec_us),atomic_load(&s_peak_us),atomic_load(&s_errors),atomic_load(&s_loaded),atomic_load(&s_allocated),upload,retained,revision,atomic_load(&s_late),atomic_load(&s_decoded),atomic_load(&s_skipped),call_fps(),atomic_load(&s_call_frames));
 }
 static void upload_release(void) {
     heap_caps_free(s_upload);s_upload=NULL;s_upload_size=s_upload_offset=0;

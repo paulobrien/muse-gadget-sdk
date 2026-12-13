@@ -122,6 +122,14 @@ static void export_task(void *arg) {
 bool avatar_motion_console(const char *line) {
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
     if(avatar_cloud_console(line))return true;
+    const char rate[]="avatar.motion.call=";
+    if(!strncmp(line,rate,sizeof(rate)-1)) {
+        const char *arg=line+sizeof(rate)-1;
+        if(!arg[0] || arg[1] || !muse_avatar_motion_set_call_fps((unsigned)(arg[0]-'0')))
+            printf("@avatar_call error\n");
+        else muse_avatar_motion_status();
+        return true;
+    }
 #endif
     /* Explicit maintenance activity keeps the inactivity timer alive, but a
      * status poll never wakes the display or overrides deliberate sleep. */
