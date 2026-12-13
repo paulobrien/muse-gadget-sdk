@@ -87,12 +87,14 @@ static void test_the_worst_case_macro_is_actually_the_worst_case(void) {
 
 #define UUID "4e024627-69ec-4c83-a7fa-9ff8b8d73c61"
 #define TOKEN "s0:eyJ0eXAiOiJKV1QifQ.eyJvdCI6ImFiYyJ9.c2ln"
+#define CHUNK 12217u
+#define CHUNK_QUERY "&max_body_chunk=12217"
 
 static int build(const char *vm_id, const char *token, char *out,
                  size_t out_cap) {
     return noise_upgrade_build_request("/v1/noise", vm_id,
                                        "muse-gadget.vm.example", token,
-                                       out, out_cap);
+                                       CHUNK, out, out_cap);
 }
 
 static void test_the_request_carries_the_exact_token_in_a_header(void) {
@@ -115,7 +117,7 @@ static void test_the_request_carries_the_exact_token_in_a_header(void) {
     memcpy(line, req, line_len);
     line[line_len] = '\0';
 
-    assert(strcmp(line, "GET /v1/noise?vm_id=" UUID " HTTP/1.1") == 0);
+    assert(strcmp(line, "GET /v1/noise?vm_id=" UUID CHUNK_QUERY " HTTP/1.1") == 0);
     assert(strstr(line, "auth_token") == NULL);
     assert(strstr(line, TOKEN) == NULL);
     assert(strstr(line, "Bearer") == NULL);
@@ -126,21 +128,33 @@ static void test_a_real_uuid_produces_a_byte_identical_target(void) {
     // receives — otherwise this would need validating against the edge.
     char req[1024];
     assert(build(UUID, TOKEN, req, sizeof(req)) > 0);
-    assert(strncmp(req, "GET /v1/noise?vm_id=" UUID " HTTP/1.1\r\n",
-                   strlen("GET /v1/noise?vm_id=" UUID " HTTP/1.1\r\n")) == 0);
+    assert(strncmp(req, "GET /v1/noise?vm_id=" UUID CHUNK_QUERY " HTTP/1.1\r\n",
+                   strlen("GET /v1/noise?vm_id=" UUID CHUNK_QUERY " HTTP/1.1\r\n")) == 0);
 }
 
 static void test_a_hostile_vm_id_cannot_add_query_parameters(void) {
     char req[1024];
     assert(build("abc&vm_id=victim", TOKEN, req, sizeof(req)) > 0);
 
-    assert(strstr(req, "?vm_id=abc%26vm_id%3Dvictim HTTP/1.1\r\n") != NULL);
+    assert(strstr(req, "?vm_id=abc%26vm_id%3Dvictim" CHUNK_QUERY " HTTP/1.1\r\n") != NULL);
     // Exactly one vm_id parameter reaches the edge that routes on it.
     assert(strstr(req, "vm_id=victim") == NULL);
 
     // A space would otherwise end the request target early.
     assert(build("abc def", TOKEN, req, sizeof(req)) > 0);
-    assert(strstr(req, "?vm_id=abc%20def HTTP/1.1\r\n") != NULL);
+    assert(strstr(req, "?vm_id=abc%20def" CHUNK_QUERY " HTTP/1.1\r\n") != NULL);
+
+    // Nor declare a larger receive limit than this build's: the one
+    // max_body_chunk parameter is the build's own.
+    assert(build("abc&max_body_chunk=65489", TOKEN, req, sizeof(req)) > 0);
+    assert(strstr(req, "?vm_id=abc%26max_body_chunk%3D65489" CHUNK_QUERY " HTTP/1.1\r\n") != NULL);
+    assert(strstr(req, "&max_body_chunk=65489") == NULL);
+}
+
+static void test_a_missing_receive_limit_is_refused(void) {
+    char req[1024];
+    assert(noise_upgrade_build_request("/v1/noise", UUID, "muse-gadget.vm.example",
+                                       TOKEN, 0, req, sizeof(req)) == -1);
 }
 
 static void test_crlf_is_refused_outright(void) {
@@ -239,15 +253,30 @@ static void test_everything_else_is_success_or_plain_failure(void) {
         "HTTP/1.1 404 Not Found\r\n\r\n",
         "HTTP/1.1 408 Request Timeout\r\n\r\n",
         "HTTP/1.1 429 Too Many Requests\r\n\r\n",
-        "HTTP/1.1 500 Internal Server Error\r\n\r\n",
-        "HTTP/1.1 502 Bad Gateway\r\n\r\n",
-        "HTTP/1.1 503 Service Unavailable\r\n\r\n",
         "not http at all\r\n\r\n",
         "",
     };
     for (size_t i = 0; i < sizeof(transport) / sizeof(transport[0]); i++) {
         assert(classify(transport[i]) == NOISE_UPGRADE_FAILED);
     }
+}
+
+static void test_the_edge_failing_to_reach_the_vm_is_unreachable(void) {
+    // A suspended VM has no route at the edge (502 with
+    // x-hatch-resolution-status: fail_ip_registry_not_found) until something
+    // wakes it. Still a plain failure for the backoff, but the app wakes it.
+    const char *unreachable[] = {
+        "HTTP/1.1 500 Internal Server Error\r\n\r\n",
+        "HTTP/1.1 502 Bad Gateway\r\nx-hatch-resolution-status: fail_ip_registry_not_found\r\n\r\n",
+        "HTTP/1.1 503 Service Unavailable\r\n\r\n",
+        "HTTP/1.1 599 Whatever\r\n\r\n",
+    };
+    for (size_t i = 0; i < sizeof(unreachable) / sizeof(unreachable[0]); i++) {
+        assert(classify(unreachable[i]) == NOISE_UPGRADE_VM_UNREACHABLE);
+    }
+    assert(!noise_upgrade_status_is_vm_unreachable(499));
+    assert(!noise_upgrade_status_is_vm_unreachable(600));
+    assert(!noise_upgrade_status_is_vm_unreachable(-1));
 }
 
 static void test_an_oversized_rejection_still_classifies(void) {
@@ -265,6 +294,11 @@ static void test_an_oversized_rejection_still_classifies(void) {
     memcpy(buf, "HTTP/1.1 101 Switching Protocols\r\nX-Pad: ", 40);
     assert(noise_upgrade_classify(buf, sizeof(buf), true)
            == NOISE_UPGRADE_FAILED);
+
+    // The edge's 502 carries the same Proxy-Status header.
+    memcpy(buf, "HTTP/1.1 502 Bad Gateway\r\nProxy-Status: ", 40);
+    assert(noise_upgrade_classify(buf, sizeof(buf), true)
+           == NOISE_UPGRADE_VM_UNREACHABLE);
 }
 
 int main(void) {
@@ -279,6 +313,7 @@ int main(void) {
     test_a_hostile_vm_id_cannot_add_query_parameters();
     test_crlf_is_refused_outright();
     test_a_missing_token_is_refused_not_defaulted();
+    test_a_missing_receive_limit_is_refused();
     test_an_undersized_buffer_writes_no_partial_request();
 
     test_status_is_parsed_from_the_status_line();
@@ -286,6 +321,7 @@ int main(void) {
     test_no_read_past_the_bytes_we_hold();
     test_the_edge_refusing_the_bearer_is_an_auth_rejection();
     test_everything_else_is_success_or_plain_failure();
+    test_the_edge_failing_to_reach_the_vm_is_unreachable();
     test_an_oversized_rejection_still_classifies();
 
     printf("link_noise_upgrade_harness: all tests passed\n");

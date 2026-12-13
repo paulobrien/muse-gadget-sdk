@@ -29,6 +29,7 @@ typedef enum {
     NOISE_UPGRADE_OK = 0,
     NOISE_UPGRADE_FAILED,
     NOISE_UPGRADE_AUTH_REJECTED,
+    NOISE_UPGRADE_VM_UNREACHABLE,   // failed, and the VM may need waking
 } noise_upgrade_result_t;
 
 // Worst-case output size for noise_upgrade_query_escape(), including the NUL.
@@ -81,15 +82,21 @@ static inline int noise_upgrade_query_escape(const char *in, char *out,
 // vm_id is escaped instead, because it lands in the request target that the
 // edge routes on.
 //
+// max_body_chunk declares the most BodyChunk data one server frame may carry
+// to this device (ClientSession::MaxInboundBodyChunk() of its receive
+// buffers), so the server splits larger body writes instead of sending a frame
+// that would end the session. A server that doesn't know it ignores it.
+//
 // Returns the request length, or -1 if anything is missing, contains CR/LF, or
 // will not fit. Never writes a partial request.
 static inline int noise_upgrade_build_request(const char *path,
                                               const char *vm_id,
                                               const char *host,
                                               const char *token,
+                                              unsigned max_body_chunk,
                                               char *out, size_t out_cap) {
     if (!path || !vm_id || !host || !token || !out) return -1;
-    if (!*vm_id || !*token) return -1;
+    if (!*vm_id || !*token || !max_body_chunk) return -1;
     if (strpbrk(token, "\r\n") || strpbrk(vm_id, "\r\n")) return -1;
     if (strpbrk(host, "\r\n")) return -1;
 
@@ -99,7 +106,7 @@ static inline int noise_upgrade_build_request(const char *path,
     }
 
     int n = snprintf(out, out_cap,
-        "GET %s?vm_id=%s HTTP/1.1\r\n"
+        "GET %s?vm_id=%s&max_body_chunk=%u HTTP/1.1\r\n"
         "Host: %s\r\n"
         "Authorization: Bearer %s\r\n"
         "Upgrade: websocket\r\n"
@@ -107,7 +114,7 @@ static inline int noise_upgrade_build_request(const char *path,
         "Sec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
         "\r\n",
-        path, vm_id_enc, host, token);
+        path, vm_id_enc, max_body_chunk, host, token);
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;
 }
@@ -141,6 +148,15 @@ static inline bool noise_upgrade_status_is_auth_rejection(int status) {
     return status == 401 || status == 403;
 }
 
+// A 5xx on the upgrade is the edge failing to reach the VM. A suspended VM has
+// no route until something wakes it (a 502 with x-hatch-resolution-status:
+// fail_ip_registry_not_found), and nothing on the device's path does:
+// fetch_vms only lists it. The session loop backs off as for any failure,
+// and the app asks the API to wake the VM.
+static inline bool noise_upgrade_status_is_vm_unreachable(int status) {
+    return status >= 500 && status <= 599;
+}
+
 // Classify an upgrade response head. `overflowed` is true when the response
 // outgrew the caller's buffer before the header terminator arrived — the edge
 // attaches a ~1.4 KB RFC 9209 Proxy-Status header to errors, so a 401 can do
@@ -151,6 +167,9 @@ static inline noise_upgrade_result_t noise_upgrade_classify(const char *hdr,
     int status = noise_upgrade_status_code(hdr, have);
     if (noise_upgrade_status_is_auth_rejection(status)) {
         return NOISE_UPGRADE_AUTH_REJECTED;
+    }
+    if (noise_upgrade_status_is_vm_unreachable(status)) {
+        return NOISE_UPGRADE_VM_UNREACHABLE;
     }
     if (!overflowed && status == 101) return NOISE_UPGRADE_OK;
     return NOISE_UPGRADE_FAILED;

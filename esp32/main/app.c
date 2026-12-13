@@ -96,6 +96,7 @@
 #include "error_report.h"
 #if CONFIG_HOMEHUB_VOICE
 #include "voice.h"
+#include "muse_settings.h"   // the voice session's stand-ins (voice_muse_chat.c)
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
 #include "sensecap_sensors.h"
@@ -2327,6 +2328,45 @@ static void load_unbound_vm_choice(char *picked_url, size_t url_cap,
     if (!config_get_str("setup_vm", setup_vm_id, id_cap)) setup_vm_id[0] = '\0';
 }
 
+// The entry Link's stored choice gives in vms (vm_select_unbound()), naming it in out; NULL and "" when it can't tell
+// (no list).
+static const vm_info_t *link_vm_chosen(const vm_info_t *vms, int count, char *out, size_t cap) {
+    char picked[256], setup_vm[DEVICE_KEY_VM_ID_MAX + 1];
+    load_unbound_vm_choice(picked, sizeof(picked), setup_vm, sizeof(setup_vm));
+    const vm_info_t *chosen = vm_select_unbound(vms, count, picked, setup_vm);
+    const char *token = NULL;
+    if (!chosen || !vm_connect_params(chosen, out, cap, &token)) {
+        out[0] = '\0';
+        return NULL;
+    }
+    return chosen;
+}
+
+// The VM Link's session is on, or would resume (noise_ctrl_copy_vm_id()), else the one its stored choice gives.
+static void link_vm_now(const vm_info_t *vms, int count, char *out, size_t cap) {
+    if (!noise_ctrl_copy_vm_id(out, cap)) (void)link_vm_chosen(vms, count, out, cap);
+}
+
+// Link moves from the VM link_before names to the one link_after names (device.set_vm, device.reset_vm; "": it can't
+// tell, a move). What ran for the last VM follows only a real move, never a refused or unchanged choice: an app it ran
+// stops, and Muse's voice and chat on the device's account (no token of their own) move with Link, dropping what they
+// held of the last as a hand-set VM change does, unless the VM they ask for by their own setting is listed in vms
+// (hatch_vm_task()): that Muse stays where it is.
+static void vm_choice_moved(const vm_info_t *vms, int count, const char *link_before, const char *link_after) {
+    if (link_before[0] && link_after[0] && !strcmp(link_before, link_after)) return;
+#if CONFIG_MUSE_WASM_APPS
+    muse_apps_vm_changed();   // an app the last VM ran doesn't act on the next one
+#endif
+#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_VOICE
+    char want[MUSE_VM_MAX + 1];
+    muse_settings_hatch_vm(want);
+    if (!muse_settings_hatch_token_len() && !vm_find_bound(vms, count, want)) muse_settings_device_vm_changed();
+#else
+    (void)vms;
+    (void)count;
+#endif
+}
+
 // A keyed device connects only to the VM its key is bound to. PRESENT fills
 // bound_vm_id. UNUSABLE means keyed without a usable binding: connect nowhere
 // rather than fall back to the keyless path.
@@ -2538,6 +2578,57 @@ static void schedule_vm_auth_refresh(void) {
         s_vm_auth_refresh_pending = false;
         auth_lock_give();
         ESP_LOGE(TAG, "failed to start VM credential refresh task");
+    }
+}
+
+// ---- VM wake ---------------------------------------------------------------
+//
+// A suspended VM has no route at the edge, so every connect to it fails until
+// something wakes it. The Muse app wakes it before connecting; a gadget that is
+// the VM's only client has to ask itself. At most one wake per
+// VM_WAKE_INTERVAL_US: the reconnects while the VM resumes fail too.
+#define VM_WAKE_INTERVAL_US (30LL * 1000000LL)
+
+// Claimed by on_vm_unreachable() and released by its task; the statics below
+// are touched only by whoever holds it. Not the auth lock: the session task must
+// not wait out a token refresh.
+static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
+static int64_t s_vm_wake_due_us;
+static char s_vm_wake_id[128];
+static bool s_vm_wake_refusal_logged;
+
+static void vm_wake_task(void *arg) {
+    (void)arg;
+    char *access = load_token("access_token");
+    if (access) {
+        int rc = vm_api_wake_vm(access, s_vm_wake_id);
+        free(access);
+        // Not a refused token (only fetch_vms says that): leave the pairing be.
+        if (rc == VM_API_ERR_AUTH && !s_vm_wake_refusal_logged) {
+            s_vm_wake_refusal_logged = true;
+            ESP_LOGW(TAG, "the API refused to wake the VM; opening the Muse app wakes it");
+        }
+    }
+    atomic_store(&s_vm_wake_pending, false);
+    stack_monitor_record(NULL);
+    vTaskDelete(NULL);
+}
+
+// On the session task (noise_ctrl_on_vm_unreachable()): never blocks.
+static void on_vm_unreachable(const char *vm_id) {
+    bool idle = false;
+    if (!vm_id || !*vm_id || !atomic_compare_exchange_strong(&s_vm_wake_pending, &idle, true)) return;
+    int64_t now = esp_timer_get_time();
+    if (now < s_vm_wake_due_us) {
+        atomic_store(&s_vm_wake_pending, false);
+        return;
+    }
+    s_vm_wake_due_us = now + jittered_us(VM_WAKE_INTERVAL_US);
+    snprintf(s_vm_wake_id, sizeof(s_vm_wake_id), "%s", vm_id);
+    ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", s_vm_wake_id);
+    if (xTaskCreate(vm_wake_task, "vm_wake", 8192, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "failed to start the VM wake task");
+        atomic_store(&s_vm_wake_pending, false);
     }
 }
 
@@ -3310,9 +3401,6 @@ static void on_wifi_scan(void) {
 }
 
 static void set_vm_with_gate_held(const char *url) {
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_vm_changed();  // an app the last VM ran doesn't act on the next one
-#endif
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
@@ -3329,7 +3417,8 @@ static void set_vm_with_gate_held(const char *url) {
     // anything changes: the session on the VM in use stays, and no choice it could never connect to is kept.
     char target_id[128];
     const char *target_token = NULL;
-    if (!target || !vm_connect_params(target, target_id, sizeof(target_id), &target_token)) {
+    // A URL longer than the choice's own read takes (load_unbound_vm_choice()) would be kept but never read back.
+    if (!target || strlen(url) >= 256 || !vm_connect_params(target, target_id, sizeof(target_id), &target_token)) {
         ESP_LOGE(TAG, "VM not found or not usable: %s", url);
         vm_list_free(vms, count);
         ble_server_send_status("vm_failed");
@@ -3337,7 +3426,19 @@ static void set_vm_with_gate_held(const char *url) {
         led_status_set_state(LED_STATE_ERROR);
         goto done;
     }
-    config_set_str("vm_url", url);
+    char link_before[128], kept[256];
+    link_vm_now(vms, count, link_before, sizeof(link_before));
+    // Not kept (read back, as a write can fail after storing it): nothing changes, the session in use included.
+    (void)config_set_str("vm_url", url);
+    if (!config_get_str("vm_url", kept, sizeof(kept)) || strcmp(kept, url) != 0) {
+        ESP_LOGE(TAG, "the VM chosen couldn't be kept: %s", url);
+        vm_list_free(vms, count);
+        ble_server_send_status("vm_failed");
+        ui_set_status("vm_failed");
+        led_status_set_state(LED_STATE_ERROR);
+        goto done;
+    }
+    vm_choice_moved(vms, count, link_before, target_id);
     // The last VM's session goes with nothing kept to resume after a nap (noise_ctrl_reconnect()): the next
     // session is the one chosen here.
     forget_vm_session();
@@ -3983,16 +4084,31 @@ static void run_deferred_resets(void) {
 }
 
 static void reset_default_vm_with_gate_held(void) {
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_vm_changed();
-#endif
-    config_erase_key("vm_url");
-    config_erase_key("setup_vm");   // back to the account's default VM
-    forget_vm_session();            // and nothing of the last one's session resumed after a nap
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
-    if (connect_preferred_vm_with_gate_held(0)) {
+    // One list names the VM Link is on, the one it goes to and the one it connects to; with none fetched it can't
+    // tell, and the connect fetches its own.
+    vm_info_t vms[VM_API_MAX_VMS];
+    int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    char link_before[128], link_after[128];
+    link_vm_now(vms, count, link_before, sizeof(link_before));
+    // Back to the account's default VM; a choice not erased stays what Link goes to, and the switch reports failure.
+    bool cleared = config_erase_key("vm_url");
+    cleared = config_erase_key("setup_vm") && cleared;
+    const vm_info_t *target = link_vm_chosen(vms, count, link_after, sizeof(link_after));
+    vm_choice_moved(vms, count, link_before, link_after);
+    forget_vm_session();            // and nothing of the last one's session resumed after a nap
+    bool connected;
+    if (target) {
+        const char *name = (target->vm_name && *target->vm_name) ? target->vm_name : target->vm_url;
+        ui_set_vm(name);
+        connected = connect_vm_target(target);
+    } else {
+        connected = connect_preferred_vm_with_gate_held(0);
+    }
+    if (count > 0) vm_list_free(vms, count);
+    if (connected && cleared) {
         ble_server_send_status("vm_ok");
         ui_set_status("vm_ok");
         led_status_set_state(LED_STATE_VM_OK);
@@ -4810,29 +4926,46 @@ static bool talk_press_dismisses(bool talk_key) {
 
 // The pairing prompt is on show: from on_pairing_client_finished() (after it's armed) until it's confirmed or its
 // link ends, through a takeover's hello too. Only a press once it shows confirms it.
+#if CONFIG_MUSE_ENABLED || CONFIG_MUSE_GADGET_BLE_AUDIO   /* its callers' builds */
 static bool prompt_shown(void) {
     setup_window_lock_take();
     bool shown = strcmp(s_setup_stage, "confirm") == 0;
     setup_window_lock_give();
     return shown;
 }
+#endif
 
-void app_dismiss_pairing_prompt(void) {
-    bool waiting = link_pairing_confirmation_required();
-    if (!waiting && !prompt_shown()) return;
-    ble_server_resetup_prompt_ended(true);   // a hello on this link within 10 s shows nothing (release builds)
+// press_session: the session a press or the back gesture was checked against (link_pairing_dismiss_session), which
+// alone it dismisses: a takeover's session since then stands. Checked under the setup lock, the one a confirm's own
+// step takes (notify_pairing_confirmed): a session confirmed by then isn't dismissed, and one confirmed after it keeps
+// the idle timer that confirm starts. True if it dismissed it.
+static bool dismiss_pairing_prompt(uint32_t press_session) {
     setup_window_lock_take();
+    bool waiting = link_pairing_confirmation_armed();   // a showing armed (a takeover's confirm_required going out isn't)
+    bool shown = strcmp(s_setup_stage, "confirm") == 0;
+    if ((!waiting && !shown) || link_pairing_session_confirmed()
+        || !link_pairing_session_is_current(press_session)) {
+        setup_window_lock_give();
+        ESP_LOGI(TAG, "no pairing prompt of the press's session to dismiss (confirmed or taken over since)");
+        return false;
+    }
     uint32_t generation = advance_confirm_generation_locked();   // any timer stops; an earlier dismiss's task skips
-    uint32_t session_generation = link_pairing_session_generation();   // the prompt's session, as it is now
+    uint32_t session_generation = press_session;
     s_confirm_session_generation = session_generation;
+    ble_server_resetup_prompt_ended(true);   // a hello on this link within 10 s shows nothing (release builds)
+    // A takeover's confirm_required still going out (its arm comes under this lock, after the send): its session runs
+    // out now, so that arm finds nothing and its task ends it, the sealed pairing_confirm_timeout going out after the
+    // confirm_required, then the drop (end_unarmed_session).
+    bool sending = !waiting && link_pairing_dismiss_unarmed(session_generation);
     setup_window_lock_give();
     ESP_LOGI(TAG, "pairing prompt dismissed (Not now); the phone can start it again");
+    if (sending) return true;
     if (!waiting) {
-        // A takeover's hello is still being answered (or nothing is left behind the prompt): that session ends
-        // here, so it never finishes into a new prompt, and the prompt with the link.
-        if (session_generation) (void)link_pairing_reset_session(session_generation);
-        ble_server_delayed_disconnect(100);
-        return;
+        // A takeover's hello is still being answered (or nothing is left behind the prompt): that session ends here,
+        // so it never finishes into a new prompt, and the prompt with the link. A session that took over meanwhile
+        // keeps its link.
+        (void)ble_server_end_pairing_session(session_generation, 100);   // its link: one that connected since stays
+        return true;
     }
     link_pairing_disarm_confirmation(session_generation);   // no press confirms it from now on
     // The timeout's own end (status, then the session's disconnect), now.
@@ -4840,11 +4973,40 @@ void app_dismiss_pairing_prompt(void) {
         != pdPASS) {
         ble_server_disconnect_pairing_session(session_generation);
     }
+    return true;
+}
+
+bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {
+    uint32_t press_session = link_pairing_dismiss_session(confirm_seq);
+    if (!press_session) {
+        ESP_LOGI(TAG, "back on the pairing prompt began before it, or a takeover's prompt armed since: nothing dismissed");
+        return false;
+    }
+    return dismiss_pairing_prompt(press_session);
+}
+
+// A session that ran out before its prompt was armed: its deadline (the hello's, a takeover's own) passed, or a dismiss
+// came (link_pairing_dismiss_unarmed), before or while its confirm_required went out. It ends as a timed-out prompt
+// does, its sealed status then the drop, so the phone never waits on it and a takeover's prompt never stays up
+// without a session.
+static void end_unarmed_session(uint32_t session_generation) {
+    setup_window_lock_take();
+    bool current = link_pairing_session_is_current(session_generation);   // not ended or replaced since
+    if (current) ui_set_status("pairing_confirm_timeout");
+    setup_window_lock_give();
+    if (!current) return;
+    ESP_LOGW(TAG, "pairing session ran out before its prompt was armed");
+    ble_server_send_pairing_status("pairing_confirm_timeout", session_generation);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ble_server_disconnect_pairing_session(session_generation);
 }
 
 static void on_pairing_client_finished(uint32_t session_generation) {
-    if (!link_pairing_session_is_current(session_generation)) return;
-    if (!ble_server_has_connection() || !link_pairing_confirmation_required()) return;
+    if (!link_pairing_session_is_current(session_generation) || !ble_server_has_connection()) return;
+    if (!link_pairing_confirmation_required()) {
+        end_unarmed_session(session_generation);
+        return;
+    }
 
     // Emit the required prompt before arming the button. An early press must
     // not make pairing_confirmed overtake the record mobile expects first.
@@ -4855,6 +5017,7 @@ static void on_pairing_client_finished(uint32_t session_generation) {
     setup_window_lock_take();
     if (!link_pairing_arm_confirmation(session_generation)) {
         setup_window_lock_give();
+        end_unarmed_session(session_generation);
         return;
     }
     uint32_t generation = advance_confirm_generation_locked();
@@ -5072,7 +5235,7 @@ static void on_button_short_press(void) {
             return;
         }
         uint32_t session_generation =
-            link_pairing_confirm_active_session(button_pressed_after_us());
+            link_pairing_confirm_active_session(button_press_up_seq());
         if (session_generation) {
             notify_pairing_confirmed(session_generation);
             ESP_LOGI(TAG, "button short-press confirmed active pairing session");
@@ -5094,21 +5257,28 @@ static void on_button_short_press(void) {
 // A Muse Gadget's setup prompt takes the button's press at its down edge
 // (button_set_confirm): one press confirms a first setup or a re-setup,
 // however long it's held; it's then no tap, double tap or setup reset.
-static bool on_button_confirm(void) {
+static bool on_button_confirm(uint32_t up_seq) {
     bool shown = prompt_shown();
     bool waiting = link_pairing_confirmation_required();
     if ((!shown && !waiting) || !ble_server_has_connection()) return false;
     factory_test_on_button_press();
     if (talk_press_dismisses(true)) {
+        uint32_t press_session = link_pairing_dismiss_session(up_seq);   // only a press begun under the prompt, a
+        if (!press_session) {                                             // takeover's hello still answered included
+            ESP_LOGI(TAG, "button press on the re-setup prompt began before it: nothing dismissed, press again");
+            return true;
+        }
         ESP_LOGI(TAG, "button press on the re-setup prompt outside setup mode: dismissed");
-        app_dismiss_pairing_prompt();
+        dismiss_pairing_prompt(press_session);
         return true;
     }
     if (!shown || !waiting) return true;   // not on show yet, or its new hello is being answered: nothing confirmed
-    uint32_t session_generation = link_pairing_confirm_active_session(0);
+    uint32_t session_generation = link_pairing_confirm_active_session(up_seq);
     if (session_generation) {
         notify_pairing_confirmed(session_generation);
         ESP_LOGI(TAG, "button press confirmed the pairing");
+    } else {
+        ESP_LOGI(TAG, "button press didn't confirm (it began before the prompt): press again");
     }
     return true;
 }
@@ -5695,17 +5865,6 @@ static void load_muse_device_auth(config_device_key_state_t binding,
     auth->mode = MUSE_DEVICE_AUTH_UNUSABLE;
 }
 
-static const vm_info_t *find_vm_by_id(const vm_info_t *vms, int count, const char *want) {
-    for (int i = 0; i < count; i++) {
-        char id[128];
-        if (vms[i].vm_id && strcmp(vms[i].vm_id, want) == 0) return &vms[i];
-        if (vm_derive_id(vms[i].vm_url, id, sizeof(id)) && strcmp(id, want) == 0) {
-            return &vms[i];
-        }
-    }
-    return NULL;
-}
-
 // Reads and (on token refresh) writes NVS, so its stack is in internal RAM
 // (the caller's may be in PSRAM) unless code and rodata run from PSRAM and the
 // board puts setup task stacks there (helper_task.h): with live calls on, the
@@ -5733,16 +5892,11 @@ static void hatch_vm_task(void *arg) {
                     target = NULL;
                 }
             } else {
-                if (req->want_vm && req->want_vm[0]) {
-                    target = find_vm_by_id(vms, count, req->want_vm);
-                }
-                if (!target) {
-                    // The VM Link connects to (connect_preferred_vm_with_gate_held()).
-                    char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
-                    load_unbound_vm_choice(picked_url, sizeof(picked_url),
-                                           setup_vm_id, sizeof(setup_vm_id));
-                    target = vm_select_unbound(vms, count, picked_url, setup_vm_id);
-                }
+                // The VM asked for, by the id rule every choice uses, else the one Link connects to
+                // (connect_preferred_vm_with_gate_held()).
+                char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+                load_unbound_vm_choice(picked_url, sizeof(picked_url), setup_vm_id, sizeof(setup_vm_id));
+                target = vm_select_asked(vms, count, req->want_vm, picked_url, setup_vm_id);
             }
             const char *token = NULL;
             // The host with the token, under the gate that provisioning holds
@@ -5791,7 +5945,7 @@ void app_ble_companion_set(bool advertise) {
     if (config_setup_complete()) ui_set_ble(advertise ? "companion" : "off");
 }
 
-bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
+bool app_confirm_pairing_press(uint32_t up_seq, bool talk_key) {
     factory_test_on_button_press();
     bool shown = prompt_shown();
     bool waiting = link_pairing_confirmation_required();
@@ -5799,8 +5953,13 @@ bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
         return false;
     }
     if (talk_press_dismisses(talk_key)) {
+        uint32_t press_session = link_pairing_dismiss_session(up_seq);   // only a press begun under the prompt, a
+        if (!press_session) {                                             // takeover's hello still answered included
+            ESP_LOGI(TAG, "talk press on the re-setup prompt began before it: nothing dismissed, press again");
+            return true;
+        }
         ESP_LOGI(TAG, "talk press on the re-setup prompt: dismissed (the talk key never confirms a re-setup)");
-        app_dismiss_pairing_prompt();
+        dismiss_pairing_prompt(press_session);
         return true;
     }
     if (!shown || !waiting) {
@@ -5809,7 +5968,7 @@ bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
         ESP_LOGI(TAG, "talk press didn't confirm (the prompt isn't on show, or its new hello is being answered)");
         return true;
     }
-    uint32_t session_generation = link_pairing_confirm_active_session(pressed_after_us);
+    uint32_t session_generation = link_pairing_confirm_active_session(up_seq);
     if (session_generation) {
         notify_pairing_confirmed(session_generation);
         ESP_LOGI(TAG, "talk button confirmed active pairing session");
@@ -6469,6 +6628,7 @@ void app_run(void) {
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);
     noise_ctrl_set_command_cb(on_ws_command);
     noise_ctrl_set_agent_name_cb(led_status_set_title);
+    noise_ctrl_on_vm_unreachable(on_vm_unreachable);
     mg_face_start();   // the avatar face: reads its picture over this session
     heap_snapshot("after noise_ctrl_init");
 #if CONFIG_HOMEHUB_BLE_COMMANDS

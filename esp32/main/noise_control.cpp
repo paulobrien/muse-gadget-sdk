@@ -244,6 +244,23 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #define INBOUND_IN_PLACE 0
 #endif
 
+// The most BodyChunk data one inbound frame may carry here, declared as
+// max_body_chunk on the /v1/noise upgrade: the server splits larger Gadget API
+// body writes into chunks this size (not Link's control and tunnel streams,
+// whose chunks keep their framing), and fails a Link invoke too large for one
+// rather than send it (a frame over SVC_FRAME_SCRATCH or WS_RX_BUF_SIZE ends
+// the session). Daemon replies aren't split: a large one still ends the
+// session (NOISE_CTRL_REQ_TOO_LARGE).
+static constexpr size_t MAX_BODY_CHUNK = ClientSession::MaxInboundBodyChunk(
+    SVC_FRAME_SCRATCH < WS_RX_BUF_SIZE ? SVC_FRAME_SCRATCH : WS_RX_BUF_SIZE);
+static_assert(MAX_BODY_CHUNK >= ClientSession::kMinDeclaredBodyChunk,
+              "receive buffers too small for the least max_body_chunk a server takes");
+static_assert(MAX_BODY_CHUNK + ClientSession::kInboundBodyChunkFraming + Transport::kTagSize
+                  <= SVC_FRAME_SCRATCH &&
+              MAX_BODY_CHUNK + ClientSession::kInboundBodyChunkFraming + Transport::kTagSize
+                  <= WS_RX_BUF_SIZE,
+              "a frame at max_body_chunk must fit the receive buffers");
+
 // A device-key msg2 arrives whole in the WebSocket buffer. One from a VM that
 // must attest carries its evidence (up to NOISE_DEVICE_KEY_MSG2_PAYLOAD_MAX), so
 // only a build with a verifier and a buffer that holds the largest one can
@@ -261,6 +278,7 @@ static char s_wifi_ssid[33];
 static noise_ctrl_status_cb s_status_cb = nullptr;
 static noise_ctrl_command_cb s_command_cb = nullptr;
 static noise_ctrl_agent_name_cb s_agent_name_cb = nullptr;
+static noise_ctrl_vm_unreachable_cb s_vm_unreachable_cb = nullptr;
 
 static char s_vm_id[128];
 static char *s_auth_token = nullptr;
@@ -881,7 +899,7 @@ static noise_upgrade_result_t ws_upgrade(esp_tls_t *tls) {
     }
     int req_len = noise_upgrade_build_request(
         NOISE_PATH, s_vm_id, s_noise_host,
-        s_auth_token ? s_auth_token : "", req, req_cap);
+        s_auth_token ? s_auth_token : "", static_cast<unsigned>(MAX_BODY_CHUNK), req, req_cap);
 
     if (req_len <= 0) {
         ESP_LOGE(TAG, "upgrade request rejected before send");
@@ -3636,6 +3654,13 @@ static session_result_t run_session(stack_monitor_t *stack) {
         note_attempt_failed(upgrade == NOISE_UPGRADE_AUTH_REJECTED
                                 ? "WebSocket upgrade auth rejected"
                                 : "WebSocket upgrade failed");
+        // The edge has no route to the VM: suspended, most likely, and only
+        // a wake brings it back. The app sends one; this session backs off as
+        // for any failure.
+        noise_ctrl_vm_unreachable_cb on_unreachable = s_vm_unreachable_cb;
+        if (upgrade == NOISE_UPGRADE_VM_UNREACHABLE && on_unreachable) {
+            on_unreachable(s_vm_id);
+        }
         return upgrade == NOISE_UPGRADE_AUTH_REJECTED ? SESSION_AUTH_FAILED
                                                      : SESSION_FAILED;
     }
@@ -5359,6 +5384,10 @@ extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {
     s_status_cb = on_status;
 }
 
+extern "C" void noise_ctrl_on_vm_unreachable(noise_ctrl_vm_unreachable_cb cb) {
+    s_vm_unreachable_cb = cb;
+}
+
 extern "C" void noise_ctrl_set_agent_name_cb(noise_ctrl_agent_name_cb cb) {
     s_agent_name_cb = cb;
 }
@@ -5444,7 +5473,6 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     return true;
 }
 
-#if CONFIG_MUSE_AVATAR_SYNC
 extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     if (!out || !capacity || !s_connect_mutex) return false;
     if (xSemaphoreTake(s_connect_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
@@ -5453,7 +5481,6 @@ extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     xSemaphoreGive(s_connect_mutex);
     return have;
 }
-#endif
 
 extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     if (!s_connect_mutex) return false;
