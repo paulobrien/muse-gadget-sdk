@@ -187,12 +187,12 @@ static uint16_t rgb(int y,int u,int v) {
     r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;
     return (uint16_t)(((r&248)<<8)|((g&252)<<3)|(b>>3));
 }
-bool muse_avatar_motion_cached(const uint8_t source[32],const uint8_t binding[32]) {
+unsigned muse_avatar_motion_cached_coverage(const uint8_t source[32],const uint8_t binding[32]) {
     muse_avatar_pack_t pack;
     uint8_t *bytes=load_pack(source,binding,&pack);
-    if(!bytes)return false;
+    if(!bytes)return 0;
     heap_caps_free(bytes);
-    return true;
+    return pack.coverage;
 }
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* The S3-18 canvas is black. A paused call can keep the last video frame,

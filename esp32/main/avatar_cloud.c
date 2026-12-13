@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Runs on the existing personal-avatar worker. No Muse credentials leave
-// the SDK transport. Only an authenticated cache miss can upload an idle MP4.
+// the SDK transport. Only an authenticated cache miss can upload one MP4 at a time.
 #include "avatar_motion_console.h"
 #include "avatar_sync.h"
 #include "avatar_clip_refs.h"
@@ -115,12 +115,19 @@ typedef struct {
     unsigned size;
 } clip_t;
 
-static bool download(clip_t *clip) {
+static unsigned available(const avatar_clip_refs_t *refs) {
+    unsigned mask=0;
+    for(unsigned i=0;i<MUSE_AVATAR_CLIPS;i++)
+        if(refs->path[i][0] && avatar_identity_url_ok(refs->path[i],sizeof(refs->path[i])))mask|=1u<<i;
+    return mask;
+}
+
+static bool download(clip_t *clip,unsigned kind,unsigned expected) {
     avatar_clip_refs_t *refs=alloc(sizeof(*refs));
     char etag[96]={0},url[512];
     state="metadata";
-    bool ok=refs && identity(refs);
-    if(ok)strcpy(url,refs->path[MUSE_CLIP_IDLE]);
+    bool ok=refs && identity(refs) && available(refs)==expected;
+    if(ok)strcpy(url,refs->path[kind]);
     for(unsigned i=0;ok;i++) {
         state="clip";
         if(stop(0) || heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<768*1024) {ok=false;break;}
@@ -137,31 +144,33 @@ static bool download(clip_t *clip) {
         if(!i)strcpy(etag,r->etag);
         clip->part[i]=r;
         clip->size+=r->len;
-        received=clip->size;
+        received+=(unsigned)r->len;
         if(r->status==200 || r->len<BLOCK)break;
     }
     // Recheck the still revision after fetching all ranges.
-    ok=ok && clip->size>=12 && identity(refs) && !stop(0);
+    ok=ok && clip->size>=12 && identity(refs) && available(refs)==expected && !stop(0);
     heap_caps_free(refs);
     return ok;
 }
-static bool install(esp_http_client_handle_t c,int64_t length) {
+static bool install(esp_http_client_handle_t c,int64_t length,unsigned expected) {
     uint8_t *buf=alloc(BLOCK);
     if(!buf)return false;
-    size_t off=0,size=12;
+    enum { HEADER=MUSE_AVATAR_PACK_HEADER };
+    size_t off=0,size=HEADER;
     bool begun=false;
     while(off<size && !stop(0)) {
         int n=esp_http_client_read(c,(char *)buf+(begun?0:off),size-off>BLOCK?BLOCK:size-off);
         if(n<=0)break;
         if(!begun) {
             off+=n;
-            if(off<12)continue;
-            uint32_t total;
+            if(off<HEADER)continue;
+            uint32_t total,mask;
             memcpy(&total,buf+8,sizeof(total));
-            if(memcmp(buf,"MAVPK01\0",8) || total<94 || total>MUSE_AVATAR_PACK_MAX ||
+            memcpy(&mask,buf+20,sizeof(mask));
+            if(memcmp(buf,"MAVPK01\0",8) || mask!=expected || memcmp(buf+28,source,32) || total<94 || total>MUSE_AVATAR_PACK_MAX ||
                (length>0 && total!=length) || !muse_avatar_motion_install_begin(total))break;
             begun=true;size=total;
-            if(!muse_avatar_motion_install_chunk(0,buf,12))break;
+            if(!muse_avatar_motion_install_chunk(0,buf,HEADER))break;
         } else {
             if(!muse_avatar_motion_install_chunk(off,buf,n))break;
             off+=n;
@@ -175,7 +184,7 @@ static bool install(esp_http_client_handle_t c,int64_t length) {
 }
 
 // Result 404 is reserved for a confirmed cache miss.
-static int exchange_pack(const char *url,const char *auth,clip_t *clip) {
+static int exchange_pack(const char *url,const char *auth,clip_t *clip,unsigned expected,unsigned *missing) {
     esp_http_client_config_t cfg={
         .url=url,.crt_bundle_attach=esp_crt_bundle_attach,.disable_auto_redirect=true,
         .timeout_ms=clip?50000:12000,.buffer_size=4096,.buffer_size_tx=1024,
@@ -205,36 +214,54 @@ static int exchange_pack(const char *url,const char *auth,clip_t *clip) {
     if(len<0 || stop(0))goto done;
     int status=esp_http_client_get_status_code(c);
     http=status;
-    if(status==404)result=404;
-    if(status==200) {
+    if(!clip && status==404 && len==1 && missing) {
+        uint8_t bits;
+        if(esp_http_client_read(c,(char *)&bits,1)==1 && bits && !(bits&~expected)) {
+            *missing=bits;
+            result=404;
+        }
+    }
+    if(clip && status==204)result=204;
+    if(!clip && status==200) {
         state="install";
         writing=true;
-        if(install(c,len))result=200;
+        if(install(c,len,expected))result=200;
         writing=false;
     }
 done:
     esp_http_client_cleanup(c);
     return result;
 }
-static bool sync_pack(char *host) {
+/* Upload only the missing variants. Each successful PUT is a restart point.
+ * No raw clip or signed Muse URL is written to local flash. */
+static bool sync_pack(char *host,unsigned mask) {
     char *key=strchr(host,' ');
     *key++=0;
     char url[208],auth[72],hash[65];
     hex(hash,source);
-    // valid() bounds the workers.dev hostname to 92 characters.
-    snprintf(url,sizeof(url),"https://%.92s/v1/idle/%s",host,hash);
     snprintf(auth,sizeof(auth),"Bearer %.64s",key);
-    int status=exchange_pack(url,auth,NULL);
-    if(status==404 && !stop(0)) {
-        clip_t *clip=heap_caps_calloc(1,sizeof(*clip),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if(clip) {
-            if(download(clip))status=exchange_pack(url,auth,clip);
-            for(unsigned i=0;i<PARTS;i++)avatar_request_release(clip->part[i]);
+    bool ok=false;
+    for(int pass=0;pass<2 && !stop(0);pass++) {
+        snprintf(url,sizeof(url),"https://%.92s/v2/pack/%s/%u",host,hash,mask);
+        unsigned missing=0;
+        int status=exchange_pack(url,auth,NULL,mask,&missing);
+        if(status==200) {ok=true;break;}
+        if(status!=404 || pass || !missing)break;
+        for(unsigned i=0;i<MUSE_AVATAR_CLIPS;i++) {
+            if(!(missing&(1u<<i)))continue;
+            if(stop(0) || muse_state_asleep())goto done;
+            clip_t *clip=heap_caps_calloc(1,sizeof(*clip),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+            if(!clip)goto done;
+            snprintf(url,sizeof(url),"https://%.92s/v2/clip/%s/%u",host,hash,i);
+            bool sent=download(clip,i,mask) && exchange_pack(url,auth,clip,mask,NULL)==204;
+            for(unsigned j=0;j<PARTS;j++)avatar_request_release(clip->part[j]);
             heap_caps_free(clip);
+            if(!sent)goto done;
         }
     }
+done:
     memset(auth,0,sizeof(auth));
-    return status==200;
+    return ok;
 }
 void avatar_cloud_tick(void) {
     static bool seen,force;
@@ -260,9 +287,18 @@ void avatar_cloud_tick(void) {
        memcmp(config,binding,64) || config[64]!=' ' || !valid(config+65)) {
         state="off";force=false;return;
     }
-    if(!force && muse_avatar_motion_cached(source,owner)) {state="current";return;}
+    const unsigned all=(1u<<MUSE_AVATAR_CLIPS)-1;
+    unsigned cached=force?0:muse_avatar_motion_cached_coverage(source,owner);
+    if(cached==all) {state="current";return;}
+    state="metadata";
+    avatar_clip_refs_t *refs=alloc(sizeof(*refs));
+    unsigned mask=refs && identity(refs)?available(refs):0;
+    heap_caps_free(refs);
+    // Revisit a partial catalogue in case the service is still rendering.
+    if(mask!=all)retry=esp_timer_get_time()+900000000LL;
+    if(mask && (cached&mask)==mask) {state="current";return;}
     received=0;installed=0;http=0;
-    bool ok=sync_pack(config+65);
+    bool ok=(mask&1u) && sync_pack(config+65,mask);
     memset(config,0,sizeof(config));
     if(generation!=atomic_load(&changes))return;
     if(ok) {state="installed";force=false;}

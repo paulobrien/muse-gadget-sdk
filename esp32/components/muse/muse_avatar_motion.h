@@ -22,7 +22,7 @@ void muse_avatar_motion_status(void);
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
 bool muse_avatar_motion_set_call_fps(unsigned fps);
 #endif
-bool muse_avatar_motion_cached(const uint8_t source[32],const uint8_t binding[32]);
+unsigned muse_avatar_motion_cached_coverage(const uint8_t source[32],const uint8_t binding[32]);
 void muse_avatar_motion_seen(uint32_t revision);
 bool muse_avatar_motion_preview(unsigned clip);
 /* Console install is serialized by the console owner. At most 1 MiB staging
