@@ -85,11 +85,18 @@ bool muse_avatar_files_space(size_t bytes) {(void)bytes;return true;}
 void *heap_caps_malloc(size_t bytes,unsigned caps) {(void)caps;void *p=malloc(bytes);if(p)allocations++;if(scenario==6 && bytes==240*240*2)clock_us+=100000;return p;}
 void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {(void)caps;void *p=calloc(n,bytes);if(p)allocations++;return p;}
 void heap_caps_free(void *p) {if(p){allocations--;free(p);}}
-/* Scenario 9: what a Waveshare 1.75C with the wake word has free once online. */
-size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;}
+/* Scenario 9: limited PSRAM online. On S3-18 model the worker's internal
+ * memory separately, including the task stack and scheduler overhead. */
+static size_t wake_sram=54*1024;
+size_t heap_caps_get_free_size(unsigned caps) {
+    if(CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && scenario==9 && (caps&MALLOC_CAP_INTERNAL))
+        return wake_sram;
+    return scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;
+}
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task);}
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps) {
-    (void)name;(void)arg;(void)priority;(void)task;(void)stack;(void)core;assert((caps&MALLOC_CAP_INTERNAL) && !queued);queued=fn;return pdPASS;
+    if(scenario==9)wake_sram-=stack+1024;
+    (void)name;(void)arg;(void)priority;(void)task;(void)core;assert((caps&MALLOC_CAP_INTERNAL) && !queued);queued=fn;return pdPASS;
 }
 muse_vdec_t *muse_vdec_open(uint8_t codec,int w,int h) {
     assert(codec==MUSE_VIDEO_CODEC_H264);opens++;muse_vdec_t *d=malloc(sizeof(*d));assert(d);d->width=w;d->height=h;return d;
@@ -144,6 +151,16 @@ int main(int argc,char **argv) {
 #endif
     if(scenario==8)decode_cost=150000; /* over two frame intervals: decoding never catches up */
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    if(scenario==9) {
+        muse_pose_t pose={.mode=MUSE_MODE_IDLE};
+        wake_sram=48*1024-1;
+        muse_avatar_motion_tick(&pose);
+        assert(!queued && !allocations && !atomic_load(&s_failed));
+        wake_sram=54*1024;
+        clock_us+=1000001;
+    }
+#endif
     start_worker();assert(opens==closes && !atomic_load(&s_running));
     if(scenario>=10 && scenario<=13) {
         assert(decoded==15 && !allocations && !s_frame && !atomic_load(&s_errors));

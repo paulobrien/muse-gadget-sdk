@@ -34,6 +34,15 @@
  * old fixed 768 KiB margin never fit there, so clips played only in the seconds
  * after boot. */
 #define RESERVE (512*1024)
+#define MOTION_STACK_BYTES 6144
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+/* An online S3-18 can have 54 KiB of DMA-capable SRAM before task
+ * creation. Count the stack and task overhead once in the 48 KiB budget.
+ * Recheck inside the task, keeping 8 KiB above tinyh264's 32 KiB floor. */
+#define MOTION_SRAM_MIN (40*1024)
+#else
+#define MOTION_SRAM_MIN (48*1024)
+#endif
 /* How long a pause keeps the decoder and pack: briefly for a trip to Settings,
  * longer during a voice call, whose listening and speaking pauses come between
  * short working turns that reloading the pack from flash would miss. */
@@ -299,7 +308,7 @@ static void run(void *arg) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
             if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+decoder_bytes(pack.width,pack.height) ||
-               heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) break;
+               heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN) break;
             size_t workspace=workspace_bytes(pack.width,pack.height);
             if(!scratch) scratch=heap_caps_malloc(workspace,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!scratch) {atomic_store(&s_failed,true);break;}
@@ -384,13 +393,22 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
        pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
     if(bound && !atomic_load(&s_failed) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+        /* Avoid repeatedly creating a task and reading flash during a
+         * transfer when the decoder cannot start yet. */
+        if(atomic_load(&s_running))return;
+        if(heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN+MOTION_STACK_BYTES+2048) {
+            atomic_store(&s_retry_after,esp_timer_get_time()+1000000);
+            return;
+        }
+#endif
         bool expected=false;
         if(atomic_compare_exchange_strong(&s_running,&expected,true) &&
             /* Match the SDK video decoder: core 0 leaves the UI/audio core
              * free, rather than letting first FPU use pin this task to it,
              * and the decoder works in this stack, so main SRAM, never LP RAM
              * (muse_mem.h). */
-            xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",6144,NULL,1,NULL,0,MUSE_SIMD_CAPS)!=pdPASS)
+            xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",MOTION_STACK_BYTES,NULL,1,NULL,0,MUSE_SIMD_CAPS)!=pdPASS)
             atomic_store(&s_running,false);
     }
 }
