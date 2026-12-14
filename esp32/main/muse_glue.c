@@ -444,6 +444,9 @@ static void scan_task(void *arg) {
 #endif
 
 static esp_err_t op_wifi_scan(void) {
+#if MUSE_PHONE_PORTAL
+    if (muse_portal_active()) return ESP_ERR_INVALID_STATE;
+#endif
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     // BLE only: Link's session never starts, so BIT_LINK never comes and the
     // scan is refused, as below; this keeps the Wi-Fi scan out of the image.
@@ -764,6 +767,16 @@ static void keeper_task(void *arg) {
             }
         }
 
+#if MUSE_PHONE_PORTAL
+        if (muse_portal_pending()) {
+            muse_portal_run(s_editing || s_scanning || !muse_settings_wifi_on() || WIFI_OVERRIDE);
+            reload_creds(&joined_gen);
+            next_try = 0;
+            s_away = false;
+            backoff = RETRY_MIN_US;
+            away_backoff = AWAY_MIN_US;
+        }
+#endif
         bool have = s_ssid[0] != '\0' || WIFI_OVERRIDE;
         napped = napped && s_nap;
         bool stop_wifi = !muse_settings_wifi_on() || !have;
@@ -1037,7 +1050,7 @@ void muse_glue_start(void) {
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).
     if (muse_task_slot_run(&s_boot_slot, boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS
-        || muse_task_create(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper, tskNO_AFFINITY) != pdPASS) {
+        || muse_task_create(keeper_task, "muse_keep", MUSE_PHONE_PORTAL ? 9216 : 6144, NULL, 4, &s_keeper, tskNO_AFFINITY) != pdPASS) {
         ESP_LOGE(TAG, "failed to start Muse tasks");
     }
 #endif

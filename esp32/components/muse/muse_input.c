@@ -104,6 +104,7 @@
 #include "muse_voice.h"
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
+#include "muse_wifi_portal.h"
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
 #endif
@@ -3673,6 +3674,12 @@ static void serial_task(void *arg)
             bool whole = read_line(line ? line : none, line ? SERIAL_LINE : sizeof(none));
             if (line && whole && muse_local_press_console(line)) {
                 /* update.arm: the wired console's own word, an update with no press (never the Nordic UART's) */
+#if MUSE_PHONE_PORTAL
+            } else if (line && whole && !strcmp(line, "wifi.portal.test")) {
+                printf("@wifi_portal %s\n", muse_portal_start(true) ? "requested" : "busy");
+            } else if (line && whole && !strcmp(line, "wifi.portal.status")) {
+                printf("@wifi_portal %s\n", muse_portal_status());
+#endif
             } else if (line && !console_command(line, whole)) {
                 muse_ble_command(line, MUSE_LINE_WIRED);   /* the physical console port's (the only wired origin) */
             }
