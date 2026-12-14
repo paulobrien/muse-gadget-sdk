@@ -1360,6 +1360,10 @@ static void tick_phone(void)
     if (!s_phone_started) return;
     muse_portal_view_t v;
     muse_portal_view(&v);
+    // Input is on the phone. Reset the independent 30-second LVGL menu
+    // timer while setting up, and once on completion to show the result.
+    // The hotspot has its own fixed deadline and Back still cancels it.
+    if (v.state != s_phone_state || muse_portal_active()) lv_display_trigger_activity(NULL);
     if (v.state != s_phone_state) {
         s_phone_state = v.state;
         lv_obj_clean(s_phone_list);
