@@ -9,6 +9,12 @@
  * limitations under the License.
  */
 #include <assert.h>
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+/* Target the classic touch layout used for Wi-Fi calls on the S3-18. */
+#include "muse_home_ui.h"
+#undef MUSE_HOME_UI
+#define MUSE_HOME_UI 0
+#endif
 #include "sim_board.h"
 #include "sim_platform.h"
 #include "sim_services.h"
@@ -39,6 +45,13 @@ const muse_avatar_image_t *muse_avatar_acquire(void) {
 }
 void muse_avatar_release(const muse_avatar_image_t *image) { if(image) { assert((image == &personal || image == &moving) && refs); refs--; } }
 
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+static bool ptt;
+static unsigned interrupts;
+bool muse_voice_ptt_call(void) { return ptt; }
+void muse_voice_call_barge_in(void) { interrupts++; }
+#endif
+
 static lv_point_t finger;
 static bool down;
 static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
@@ -50,7 +63,14 @@ static void touch(int x,int y,bool pressed) {
 }
 int main(void) {
     sim_time_reset(); sim_services_reset(); lv_init(); muse_state_init();
-    muse_board=sim_board_get(); assert(muse_ui_start()==ESP_OK);
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    muse_board_t board=*sim_board_get();
+    board.width=368;board.height=448;board.round=false;board.diagonal_in=1.8f;
+    muse_board=&board;
+#else
+    muse_board=sim_board_get();
+#endif
+    assert(muse_ui_start()==ESP_OK);
     muse_state_set_asleep(false); muse_state_set_mode(MUSE_MODE_IDLE);
     lv_indev_set_read_cb(s_indev,read_touch);lv_obj_update_layout(lv_screen_active());
     frame_tick(NULL); assert(!s_avatar_visible && !refs);
@@ -86,6 +106,32 @@ int main(void) {
         sim_time_advance_us(180000);frame_tick(NULL);
         assert(s_avatar_visible && s_avatar_revision==moving.revision && s_avatar_transform.zoom_y<1000);
     }
+
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    /* A spoken voice-note reply and a finger already down when a call
+     * starts must never interrupt. Use real LVGL pointer events. */
+    muse_state_set_mode(MUSE_MODE_SPEAKING);frame_tick(NULL);
+    touch(x,y,true);touch(x,y,false);
+    touch(x,y,true);sim_services_set_call(true);frame_tick(NULL);touch(x,y,false);
+    assert(!interrupts && !strcmp(lv_label_get_text(s_state_lbl),"Tap to interrupt"));
+    touch(x,y,true);touch(x,y-70,true);assert(muse_ui_volume_swiping());
+    touch(x,y-70,false);assert(!interrupts);
+    touch(x,y,true);sim_time_advance_us(1000000);touch(x,y,true);touch(x,y,false);
+    assert(!interrupts);
+    ptt=true;touch(x,y,true);touch(x,y,false);ptt=false;assert(!interrupts);
+    frame_tick(NULL); /* consume the previous pet before observing the tap */
+    float reaction=s_avatar_reaction_start;
+    touch(x,y,true);touch(x,y,false);frame_tick(NULL);
+    assert(interrupts==1 && s_avatar_reaction_start==reaction && muse_voice_in_call());
+    touch(x,y,true);touch(x,y,false);assert(interrupts==1);
+    sim_services_set_call(false);muse_state_set_mode(MUSE_MODE_IDLE);frame_tick(NULL);
+    assert(strcmp(lv_label_get_text(s_state_lbl),"Tap to interrupt"));
+    touch(x,y,true);touch(x,y,false);assert(s_avatar_reaction_start>reaction);
+    sim_services_set_call(true);muse_state_set_mode(MUSE_MODE_SPEAKING);frame_tick(NULL);
+    touch(x,y,true);touch(x,y,false);assert(interrupts==2);
+    lv_deinit();assert(!refs);
+    return 0;
+#endif
 
     /* The v1.0 home has no volume drag (volume_swipe_harness: the compact faces). */
     touch(x,y,true);touch(x,y-80,true);assert(!muse_ui_volume_swiping());

@@ -25,6 +25,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SoftwareAEC(unittest.TestCase):
+    def test_speaker_delay_estimate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'echo_probe'
+            subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O2',
+                            '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'components/muse'),
+                            str(ROOT / 'tests/muse_echo_probe_harness.c'), '-lm', '-o', str(binary)], check=True)
+            subprocess.run([binary], check=True)
+
     def test_frame_alignment_and_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / 'muse_aec_harness'

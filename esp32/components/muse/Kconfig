@@ -902,6 +902,15 @@ if MUSE_REALTIME_VOICE
         bool "Muse says hello when a call starts"
         default n
 
+    config MUSE_TAP_TO_INTERRUPT
+        bool "Tap the S3-18 avatar to interrupt a hands-free reply"
+        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            While Muse is speaking, a short tap on the avatar interrupts
+            playback and leaves the Wi-Fi call open. BOOT still hangs up.
+            Works with half duplex and with software echo cancellation.
+
     config MUSE_REALTIME_VOICE_AEC_DUPLEX
         bool "Keep the mic open while Muse talks if echo is cancelled"
         depends on HOMEHUB_VOICE
@@ -922,6 +931,16 @@ if MUSE_REALTIME_VOICE
             available while Muse speaks. Requires a board with enough
             internal RAM and PSRAM, plus a calibrated speaker reference
             delay. If initialization fails, calls remain half-duplex.
+
+    config MUSE_VOICE_ECHO_PROBE
+        bool "Estimate speaker delay during half-duplex calls on the S3-18"
+        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_VOICE_SOFTWARE_AEC && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+        default n
+        help
+            Calibration build only. Correlate speaker and microphone
+            envelopes locally during a normal hands-free reply. Log only
+            the delay estimate and correlation. Does not open the uplink
+            while Muse speaks or change the echo canceller configuration.
 
     config MUSE_VOICE_AEC_REF_DELAY_CHUNKS
         int "Speaker-to-mic reference delay in 20 ms chunks"

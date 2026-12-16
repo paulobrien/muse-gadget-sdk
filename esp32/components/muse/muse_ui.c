@@ -107,6 +107,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_text.h"
 #include "muse_wifi.h"
 #include "muse_voice.h"
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+#include "muse_voice_call.h"
+#endif
 #include "muse_volume_swipe.h"
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
@@ -1255,9 +1258,51 @@ static void build_button_icons(lv_obj_t *face)
     lv_obj_align(s_aux_icon, a->align, a->x, a->y);
 }
 
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+static bool s_interrupt_armed;
+static bool s_interrupt_sent;
+static lv_point_t s_interrupt_start;
+
+static bool can_interrupt_reply(void)
+{
+    return muse_voice_call_view() == MUSE_VOICE_VIEW_SPEAKING && !muse_voice_ptt_call() &&
+           !muse_state_asleep() && !s_dark && s_face_active && !muse_menu_is_open();
+}
+
+/* Arm on touch-down. A finger already down when a reply starts cannot
+ * cancel it. Keep a drag disarmed even if it returns to its starting point. */
+static void on_interrupt_touch(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_interrupt_armed = can_interrupt_reply() && lv_indev_active();
+        if (s_interrupt_armed) lv_indev_get_point(lv_indev_active(), &s_interrupt_start);
+    } else if (code == LV_EVENT_PRESSING && s_interrupt_armed) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_active(), &p);
+        if (LV_ABS(p.x - s_interrupt_start.x) > 16 || LV_ABS(p.y - s_interrupt_start.y) > 16) {
+            s_interrupt_armed = false;
+        }
+    } else if (code == LV_EVENT_LONG_PRESSED || code == LV_EVENT_PRESS_LOST) {
+        s_interrupt_armed = false;
+    }
+}
+#endif
+
 static void on_canvas_clicked(lv_event_t *e)
 {
     (void)e;
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    bool armed = s_interrupt_armed;
+    s_interrupt_armed = false;
+    if (can_interrupt_reply()) {
+        if (armed && !s_volume_swipe.claimed && !s_interrupt_sent) {
+            s_interrupt_sent = true;
+            muse_voice_call_barge_in();   /* the session task cancels and flushes */
+        }
+        return;
+    }
+#endif
     if (!s_volume_swipe.claimed) {
         muse_state_make_happy();
 #if CONFIG_MUSE_AVATAR_SYNC
@@ -2303,6 +2348,9 @@ static void build_screen(void)
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
     s_muse_y = s_big_y;
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    lv_obj_add_event_cb(s_canvas, on_interrupt_touch, LV_EVENT_ALL, NULL);
+#endif
     lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
     if (muse_board->touch && muse_board->audio_init && !s_home) {   /* not on the v1.0 home: see build_screen's face */
         lv_obj_add_event_cb(s_canvas, on_volume_swipe, LV_EVENT_ALL, NULL);
@@ -3872,6 +3920,13 @@ static void update_status(muse_mode_t mode, float now)
 {
     uint32_t accent = muse_pixel_accent(mode);
     const char *name = mode == MUSE_MODE_IDLE ? s_idle_name : MODE_NAMES[mode];
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    if (can_interrupt_reply()) {
+        name = s_interrupt_sent ? "Interrupting..." : "Tap to interrupt";
+    } else {
+        s_interrupt_armed = s_interrupt_sent = false;
+    }
+#endif
     if (mode == MUSE_MODE_THINKING && muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING) {
         name = "Working";   /* sentence case, as MODE_NAMES */
         uint32_t working = muse_pixel_working_accent();

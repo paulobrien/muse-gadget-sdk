@@ -51,6 +51,12 @@
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
 #include "muse_aec.h"
 #endif
+#if CONFIG_MUSE_VOICE_ECHO_PROBE
+#include "esp_attr.h"
+#include "muse_echo_probe.h"
+_Static_assert(MUSE_AUDIO_RATE == 16000 && MUSE_AUDIO_CHUNK == 320, "expected 20 ms at 16 kHz");
+static EXT_RAM_BSS_ATTR muse_echo_probe_t s_echo_probe;
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
 #include "muse_voice_call.h"
 #include "muse_voice_call_core.h"
@@ -2161,6 +2167,9 @@ static void call_view(muse_voice_view_t view)
 static void run_call(bool ptt, size_t waking_chunks)
 {
     s_call_kept = false;   /* any call answers one asked for */
+#if CONFIG_MUSE_VOICE_ECHO_PROBE
+    muse_echo_reset(&s_echo_probe);
+#endif
     static int16_t out[MUSE_AUDIO_CHUNK];
     static const int16_t silence[MUSE_AUDIO_CHUNK];
     char text[96] = "";
@@ -2344,6 +2353,19 @@ static void run_call(bool ptt, size_t waking_chunks)
         bool echo = !c.gate.full_duplex || (muse_settings_speaker_on() && !muse_motion_quiet());
         if (n) muse_vc_gate_playout(&c.gate, echo ? out : silence, n, now, CALL_SPEAKER_LAG_US);
         esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
+#if CONFIG_MUSE_VOICE_ECHO_PROBE
+        /* Never join samples across a missed chunk, a mute or a call transition. */
+        if (!ptt && !duplex && c.live && !c.hung_up && !c.server_hold && !flushed &&
+            captured && written == ESP_OK && (!n || n == MUSE_AUDIO_CHUNK) &&
+            muse_settings_speaker_on() && !muse_motion_quiet()) {
+            if (n || s_echo_probe.count) {
+                unsigned score = 0;
+                int ms = muse_echo_feed(&s_echo_probe, n ? out : silence, s_chunk, &score);
+                if (ms > 0) ESP_LOGI(TAG, "echo probe: delay=%d ms correlation=%u%%", ms, score);
+                else if (ms == 0) ESP_LOGI(TAG, "echo probe: inconclusive");
+            }
+        } else if (s_echo_probe.count) muse_echo_reset(&s_echo_probe);
+#endif
 #if CONFIG_LV_USE_SNAPSHOT
         int64_t write_at = esp_timer_get_time();
         if (last_write && n && write_at - last_write > longest_write_gap) longest_write_gap = write_at - last_write;
@@ -2433,6 +2455,9 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_wakeword_set_ptt_turn(false);
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
     muse_aec_stop(aec);
+#endif
+#if CONFIG_MUSE_VOICE_ECHO_PROBE
+    muse_echo_reset(&s_echo_probe);
 #endif
     muse_state_set_level(0);
     s_monitor_db = -100.0f;
