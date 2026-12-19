@@ -267,7 +267,8 @@ def stage_motion(stage):
         path = stage / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('#include "fakes.h"\n')
-    for name in ('muse_avatar_motion.h', 'muse_avatar.h', 'muse_avatar_render.h', 'muse_avatar_pack.h', 'muse_vdec.h', 'muse_mem.h'):
+    for name in ('muse_avatar_motion.h', 'muse_avatar_fade.h', 'muse_avatar.h',
+                 'muse_avatar_render.h', 'muse_avatar_pack.h', 'muse_vdec.h', 'muse_mem.h'):
         shutil.copyfile(MUSE / name, stage / name)
     (stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS_PACK ""\n')
     source = (MUSE / 'muse_avatar_motion.c').read_text().replace('"/files/.muse-avatar-v1/motion.dat"', '"' + str(stage / 'pack.dat') + '"')
