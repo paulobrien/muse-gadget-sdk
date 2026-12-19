@@ -102,6 +102,9 @@
 #include "muse_latest_reply.h"
 #endif
 #include "muse_voice.h"
+#if CONFIG_MUSE_LONG_NOTES
+#include "muse_journal.h"
+#endif
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
 #include "muse_wifi_portal.h"
@@ -3210,6 +3213,18 @@ static bool console_command(char *line, bool whole)
         }
         return true;
     }
+#if CONFIG_MUSE_LONG_NOTES
+    /* Read-only, no audio, account IDs, thread IDs or remote record/send. */
+    if (!strcmp(line, "notes.status")) {
+        journal_view_t v;
+        muse_journal_view(&v);
+        printf("@notes {\"ready\":%s,\"action\":%d,\"frames\":%u,\"position\":%u,"
+               "\"parts\":%u,\"sent\":%u,\"encode_us\":%u,\"uncertain\":%s,\"recovered\":%s}\n",
+               v.ready ? "true" : "false", (int)v.action, v.frames, v.position, v.parts, v.sent,
+               v.encode_us, v.uncertain ? "true" : "false", v.recovered ? "true" : "false");
+        return true;
+    }
+#endif
 #if CONFIG_MUSE_MOTION_GESTURES
 #if CONFIG_MUSE_SCREEN_ROTATION
     if (!strcmp(line, "motion.upright")) {

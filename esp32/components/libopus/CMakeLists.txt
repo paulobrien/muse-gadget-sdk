@@ -19,7 +19,7 @@
 # decoder are compiled. components/muse_gadget_ble/mg_opus.c uses them for
 # CELT-only Opus packets: 16 kHz mono, 20 ms, 16 kb/s CBR.
 include("${CMAKE_CURRENT_LIST_DIR}/opus_config.cmake")
-if(CONFIG_MUSE_GADGET_BLE_OPUS)
+if(CONFIG_MUSE_GADGET_BLE_OPUS OR CONFIG_MUSE_LONG_NOTES)
     set(srcs)
     set(incs)
     # ESP-IDF's first pass over the components only collects their requirements: nothing to fetch then.

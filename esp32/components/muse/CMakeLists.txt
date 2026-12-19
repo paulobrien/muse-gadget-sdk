@@ -409,6 +409,9 @@ if(IDF_TARGET STREQUAL "esp32s31")
     list(APPEND muse_priv_requires esp_driver_jpeg esp_driver_ppa)
 endif()
 list(APPEND muse_priv_requires muse_wakeword)   # registers empty unless MUSE_WAKEWORD_ENABLE
+if(CONFIG_MUSE_LONG_NOTES)
+    list(APPEND srcs "muse_journal.c" "muse_journal_store.c")
+endif()
 
 idf_component_register(
     SRCS ${srcs}

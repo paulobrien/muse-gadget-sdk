@@ -66,6 +66,11 @@
 #include "muse_home.h"
 #include "muse_vol_show.h"
 #include "muse_voice.h"
+#if CONFIG_MUSE_LONG_NOTES
+#include "muse_journal.h"
+#include "muse_journal_store.h"
+static lv_obj_t *s_journal;
+#endif
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
 #include "muse_wifi_portal.h"
@@ -953,6 +958,9 @@ static void forget_controls(lv_obj_t *p);
 
 static void drop(lv_obj_t *p)
 {
+#if CONFIG_MUSE_LONG_NOTES
+    if (s_journal == p) s_journal = NULL;
+#endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
@@ -984,6 +992,9 @@ static void vib_leave(void);
  * under Vibration), freed on the way back to Settings. */
 static void drop_all_but(lv_obj_t *keep)
 {
+#if CONFIG_MUSE_LONG_NOTES
+    if (s_journal && s_journal != keep) drop(s_journal);
+#endif
     lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
@@ -1010,6 +1021,9 @@ static void show(lv_obj_t *p)
     if (prev == p) {
         return;
     }
+#if CONFIG_MUSE_LONG_NOTES
+    if (prev && prev == s_journal) muse_journal_leave();
+#endif
 #if MUSE_PHONE_PORTAL
     if (prev && prev == s_portal) muse_portal_cancel();
 #endif
@@ -2053,6 +2067,85 @@ static void on_conversation(lv_event_t *e) {
 }
 static void on_greeting(lv_event_t *e) {
     muse_settings_set_greeting(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+#endif
+
+#if CONFIG_MUSE_LONG_NOTES
+static lv_obj_t *s_j_status, *s_j_main, *s_j_label, *s_j_play, *s_j_delete, *s_j_delete_text;
+static journal_action_t s_j_confirm;
+static uint32_t s_j_until, s_j_poke;
+
+static void tick_journal(void)
+{
+    journal_view_t v;
+    muse_journal_view(&v);
+    char status[160];
+    if (s_j_confirm && (int32_t)(lv_tick_get() - s_j_until) >= 0) s_j_confirm = 0;
+    const char *msg = v.message ? v.message : "Checking storage";
+    const char *main = "Record";
+    bool saved = v.frames || v.recovered;
+    bool can_send = v.frames && v.sent < v.parts;
+    unsigned secs = (v.action ? v.position : v.frames) / J_HZ;
+    if (v.action) {
+        main = "Stop";
+        if (lv_tick_elaps(s_j_poke) >= 1000) {
+            s_j_poke = lv_tick_get();
+            lv_display_trigger_activity(NULL);
+            muse_state_poke();
+        }
+    } else if (!v.ready) main = "Check again";
+    else if (saved) main = v.uncertain ? "Retry part" : v.sent ? "Resume send" : "Send to Muse";
+    if (s_j_confirm == J_SEND) {
+        main = v.uncertain ? "Retry anyway" : "Confirm send";
+        msg = v.uncertain ? "May duplicate a part. Check Muse." : "Send for transcript and summary?";
+    }
+    if (s_j_confirm == J_DELETE) msg = "Remove local copy?";
+    int n = snprintf(status, sizeof(status), "%s\n%02u:%02u", msg, secs/60, secs%60);
+    if (n > 0 && n < (int)sizeof(status)) {
+        if (v.parts)
+            snprintf(status+n, sizeof(status)-n, "   %u/%u sent", v.sent, v.parts);
+        else
+            snprintf(status+n, sizeof(status)-n, " / %02u:%02u", J_MAX/J_HZ/60, J_MAX/J_HZ%60);
+    }
+    set_text(s_j_status, status);
+    set_text(s_j_label, main);
+    set_text(s_j_delete_text, s_j_confirm == J_DELETE ? "Confirm delete" : "Delete");
+    lv_obj_set_flag(s_j_main, LV_OBJ_FLAG_HIDDEN, v.action == J_DELETE || v.action == J_CHECK ||
+                    (!v.action && v.ready && saved && !can_send));
+    lv_obj_set_flag(s_j_play, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !v.frames);
+    lv_obj_set_flag(s_j_delete, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !saved);
+}
+
+static void on_journal(lv_event_t *e)
+{
+    journal_view_t v;
+    muse_journal_view(&v);
+    lv_obj_t *target = lv_event_get_current_target(e);
+    journal_action_t a = v.action ? J_STOP : target == s_j_delete ? J_DELETE :
+                         target == s_j_play ? J_PLAY : !v.ready ? J_CHECK :
+                         v.frames ? J_SEND : J_RECORD;
+    if ((a == J_SEND || a == J_DELETE) &&
+        (s_j_confirm != a || (int32_t)(lv_tick_get() - s_j_until) >= 0)) {
+        s_j_confirm = a;
+        s_j_until = lv_tick_get() + 6000;
+    } else {
+        s_j_confirm = 0;
+        muse_journal_request(a);
+    }
+    tick_journal();
+}
+
+static void build_journal(lv_obj_t *tile)
+{
+    lv_obj_t *list;
+    s_journal = page(tile, "Voice Notes", true, &list);
+    s_j_status = note(list, "Checking storage");
+    s_j_main = button(list, "Record", COLOR_ACCENT, on_journal, &s_j_label);
+    s_j_play = button(list, "Play", COLOR_OK, on_journal, NULL);
+    s_j_delete = button(list, "Delete", COLOR_WARN, on_journal, &s_j_delete_text);
+    note(list, "One local note. Stop saves it. Send posts numbered parts to a separate Muse chat for a transcript and summary.");
+    s_j_confirm = 0;
+    muse_journal_request(J_CHECK);
 }
 #endif
 
@@ -3618,6 +3711,9 @@ static const page_t WIFI = { &s_wifi, build_wifi_page, NULL };
 static const page_t HATCH = { &s_hatch, build_hatch_page, NULL };
 static const page_t BLE = { &s_ble, build_ble_page, NULL };
 static const page_t SOUND = { &s_sound, build_sound_page, NULL };
+#if CONFIG_MUSE_LONG_NOTES
+static const page_t JOURNAL = { &s_journal, build_journal, NULL };
+#endif
 static const page_t SLEEP = { &s_sleep, build_sleep_page, NULL };
 static const page_t FACE = { &s_facep, build_face_page, NULL };
 static const page_t BATTERY = { &s_battery, build_battery_page, NULL };
@@ -3684,6 +3780,9 @@ static void build_home(lv_obj_t *tile)
     }
 #endif
     s_home_sound = NULL;
+#if CONFIG_MUSE_LONG_NOTES
+    icon_row(list, MUSE_ICON_MIC, "Voice Notes", NULL, on_nav, (void *)&JOURNAL);
+#endif
     if (!screen_only()) {
         icon_row(list, MUSE_ICON_VOLUME_UP, "Sound", &s_home_sound, on_nav, (void *)&SOUND);
     }
@@ -3954,6 +4053,9 @@ void muse_settings_ui_tick(bool visible)
         muse_voice_set_monitor(visible && s_current == s_sound && !muse_board->epaper && !screen_only());
     }
     if (!visible) {
+#if CONFIG_MUSE_LONG_NOTES
+        if (s_current && s_current == s_journal) muse_journal_leave();
+#endif
 #if MUSE_PHONE_PORTAL
         if (s_current && s_current == s_portal) muse_portal_cancel();
 #endif
@@ -3983,6 +4085,10 @@ void muse_settings_ui_tick(bool visible)
         tick_ble();
     } else if (s_current == s_sound) {
         tick_sound();
+#if CONFIG_MUSE_LONG_NOTES
+    } else if (s_current == s_journal) {
+        tick_journal();
+#endif
     } else if (s_current == s_sleep) {
         tick_sleep();
     } else if (s_current == s_facep) {
@@ -4021,6 +4127,9 @@ void muse_settings_ui_open(const char *name)
         const char *name;
         const page_t *page;
     } pages[] = {
+#if CONFIG_MUSE_LONG_NOTES
+        { "notes", &JOURNAL },
+#endif
         { "sound", &SOUND }, { "display", &SLEEP }, { "talk", &TALK }, { "battery", &BATTERY },
         { "bluetooth", &BLE }, { "wifi", &WIFI }, { "muse", &HATCH }, { "about", &ABOUT }, { "developer", &DEV },
         { "passcode", &PASS }, { "watchface", &FACE },
@@ -4190,6 +4299,9 @@ const char *muse_settings_ui_page_name(void)
         const char *name;
     } names[] = {
         { s_home, "home" }, { s_wifi, "wifi" }, { s_hatch, "muse" }, { s_ble, "bluetooth" },
+#if CONFIG_MUSE_LONG_NOTES
+        { s_journal, "notes" },
+#endif
         { s_sound, "sound" }, { s_sleep, "sleep" }, { s_battery, "battery" }, { s_power, "power" },
         { s_text, "text" }, { s_talk, "talk" }, { s_aboutp, "about" }, { s_dev, "developer" },
         { s_tests, "tests" }, { s_vib, "vibration" }, { s_passp, "passcode" }, { s_pass_lockp, "passcode_lock" },

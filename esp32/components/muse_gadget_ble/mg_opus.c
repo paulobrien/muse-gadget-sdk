@@ -84,6 +84,14 @@ size_t mg_opus_encode(mg_opus_enc_t *e, const int16_t *pcm, uint8_t out[MG_OPUS_
     return n == MG_OPUS_FRAME_BYTES - 1 ? MG_OPUS_FRAME_BYTES : 0;
 }
 
+size_t mg_opus_encode_note(mg_opus_enc_t *e, const int16_t *pcm, uint8_t out[25])
+{
+    /* One 20 ms packet at 10 kb/s. BLE continues to use mg_opus_encode. */
+    out[0] = MG_OPUS_TOC;
+    return celt_encode_with_ec(enc_of(e), (const opus_res *)pcm, MG_OPUS_FRAME_SAMPLES,
+                               out + 1, 24, NULL) == 24 ? 25 : 0;
+}
+
 bool mg_opus_dec_init(mg_opus_dec_t *d)
 {
     memset(d, 0, sizeof(*d));

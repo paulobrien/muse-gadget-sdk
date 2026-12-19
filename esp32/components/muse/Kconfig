@@ -921,6 +921,10 @@ if MUSE_REALTIME_VOICE
         bool
         default y if MUSE_ENHANCED_UI && MUSE_AVATAR_ANIMATIONS && MUSE_TAP_TO_INTERRUPT && !MUSE_GADGET_BLE_AUDIO
 
+    config MUSE_LONG_NOTES
+        bool
+        default y if MUSE_S3_CONVERSATION && MUSE_REALTIME_VOICE && !MUSE_GADGET_BLE_AUDIO && !MUSE_WAKEWORD_ENABLE
+
     config MUSE_TAP_TO_INTERRUPT
         bool "Tap the avatar to interrupt a hands-free reply"
         depends on MUSE_ENHANCED_UI && !MUSE_GADGET_BLE_AUDIO

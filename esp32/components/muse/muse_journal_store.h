@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+enum { J_PACKET = 25, J_HZ = 50, J_SECTOR_FRAMES = 160, J_SECTORS = 464,
+       J_MAX = J_SECTOR_FRAMES * J_SECTORS, J_PART = 40 * J_HZ };
+typedef struct {
+    uint32_t frames, sent;
+    bool uncertain, recovered;
+    char session[37], name[9];
+    uint8_t packets[J_SECTOR_FRAMES][J_PACKET];
+} journal_store_t;
+
+typedef enum { STORE_CHECK, STORE_BEGIN, STORE_APPEND, STORE_SEAL, STORE_READ,
+               STORE_SUBMIT, STORE_ACK, STORE_ERASE, STORE_PROBE } journal_op_t;
+/* The voice task is the only caller. Each operation waits for the internal
+ * flash task. Errors are user-facing constants, NULL means success. */
+const char *journal_store(journal_store_t *note, journal_op_t op, unsigned index);
+void journal_store_close(void);

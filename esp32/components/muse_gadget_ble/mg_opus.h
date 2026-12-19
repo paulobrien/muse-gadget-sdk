@@ -83,6 +83,8 @@ typedef struct {
 
 /* An encoder for capture (16 kHz mono, 16 kb/s CBR, complexity 5). False if the library's state doesn't fit. */
 bool mg_opus_enc_init(mg_opus_enc_t *e);
+/* Storage-only encoder with a smaller fixed packet budget. */
+size_t mg_opus_encode_note(mg_opus_enc_t *e, const int16_t *pcm, uint8_t out[25]);
 /* One 20 ms frame (MG_OPUS_FRAME_SAMPLES) into one packet: returns MG_OPUS_FRAME_BYTES, or 0 on an error. */
 size_t mg_opus_encode(mg_opus_enc_t *e, const int16_t *pcm, uint8_t out[MG_OPUS_FRAME_BYTES]);
 

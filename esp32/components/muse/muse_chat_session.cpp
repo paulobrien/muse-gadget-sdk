@@ -83,6 +83,10 @@ extern "C" {
 #include "muse_wifi.h"
 }
 #include "muse_chat_priv.h"
+#if CONFIG_MUSE_LONG_NOTES
+#include "muse_journal.h"
+#include "freertos/semphr.h"
+#endif
 #include "muse_options.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_REALTIME_VOICE
@@ -177,6 +181,9 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 /* ---- Voice task <-> session task ---- */
 
 enum cmd_type_t : uint8_t {
+#if CONFIG_MUSE_LONG_NOTES
+    CMD_JOURNAL,
+#endif
     CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT,
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     CMD_UI_TEXT,
@@ -251,7 +258,12 @@ static int64_t s_auto_backoff_us = AUTO_RETRY_MIN_US;
 
 /* ---- Streams on the connection ---- */
 
-enum kind_t : uint8_t { K_NONE, K_SUB, K_DICT, K_CHAT, K_TTS, K_CALL, K_END_CALL, K_OPTION_STATE };
+enum kind_t : uint8_t { K_NONE, K_SUB, K_DICT, K_CHAT, K_TTS, K_CALL, K_END_CALL, K_OPTION_STATE, K_JOURNAL };
+#if CONFIG_MUSE_LONG_NOTES
+static int64_t s_note_stream;
+static std::atomic<int> s_note_result{0};
+static char s_note_session[37];
+#endif
 
 struct stream_t {
     int64_t id;
@@ -1026,6 +1038,12 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
 
 static void disconnect(const char *why)
 {
+#if CONFIG_MUSE_LONG_NOTES
+    if (s_note_stream) {
+        s_note_stream = 0;
+        s_note_result = -1;
+    }
+#endif
     muse_options_disconnected();
     s_option_sending = false;
     if (!kNoNet && s_conn.tls) {
@@ -2923,6 +2941,9 @@ static void stream_data(stream_t *s, ConstByteSpan data)
         feed_lines(s, data.data(), data.size(), on_dictation_line);
         break;
     case K_CHAT:
+#if CONFIG_MUSE_LONG_NOTES
+    case K_JOURNAL:
+#endif
     case K_OPTION_STATE: {
         size_t take = data.size() < s->cap - 1 - s->len ? data.size() : s->cap - 1 - s->len;
         if (take < data.size()) s->overflow = true;
@@ -2970,6 +2991,28 @@ static bool stream_end(stream_t *s, bool ok)
             turn_fail("MUSE DIDN'T TAKE IT");
         }
         break;
+#if CONFIG_MUSE_LONG_NOTES
+    case K_JOURNAL: {
+        /* A successful POST alone isn't evidence that this was the side chat. */
+        s->line[s->len] = 0;
+        cJSON *root = ok && s->status >= 200 && s->status < 300 && !s->overflow
+                      ? cJSON_Parse(s->line) : nullptr;
+        cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "result");
+        if (!obj) obj = root;
+        const char *session = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(obj, "session_id"));
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(obj, "message_id"));
+        if (!id || !*id) id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(obj, "reply_to_message_id"));
+        bool accepted = session && !strcmp(session, s_note_session) && id && *id &&
+                        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj, "is_thread"));
+        cJSON_Delete(root);
+        if (s_note_stream == s->id) {
+            s_note_stream = 0;
+            s_note_result = accepted ? 1 : -1;
+        }
+        close_stream(s);
+        break;
+    }
+#endif
     case K_TTS:
         tts_end(s, ok);
         break;
@@ -3001,6 +3044,9 @@ static bool stream_end(stream_t *s, bool ok)
 
 static bool on_http_error(stream_t *s, const ApplicationResponseView &resp)
 {
+#if CONFIG_MUSE_LONG_NOTES
+    if (s->kind == K_JOURNAL) return stream_end(s, false);
+#endif
     char body[160];
     size_t n = resp.body.size() < sizeof(body) - 1 ? resp.body.size() : sizeof(body) - 1;
     memcpy(body, resp.body.data(), n);
@@ -3187,9 +3233,81 @@ static bool call_busy(void)
 #endif
 }
 
+#if CONFIG_MUSE_LONG_NOTES
+/* The voice task holds the buffer until this task finishes using it.
+ * The normal chat subscription stays on the main session. */
+static SemaphoreHandle_t s_note_done;
+static const char *s_note_data, *s_note_start;
+static size_t s_note_len;
+static bool s_note_last, s_note_ok;
+
+
+static void journal_cancel(void)
+{
+    if (s_note_stream) send_reset(s_note_stream);
+    s_note_stream = 0;
+}
+
+static bool journal_data(void)
+{
+    if (!s_note_data) {
+        journal_cancel();
+        return true;
+    }
+    if (!muse_journal_valid() || s_turn.phase != P_IDLE || call_busy()) return false;
+    if (s_note_start) {
+        journal_cancel();
+        if (!ensure_connected() || !muse_journal_valid()) return false;
+        strlcpy(s_note_session, s_note_start, sizeof(s_note_session));
+        s_note_result = 0;
+        s_note_stream = open_stream(K_JOURNAL, "POST", "/chat/stream", "application/json", nullptr, nullptr, false);
+    }
+    if (!s_connected || !s_note_stream || !find_stream(s_note_stream)) return false;
+    s_conn.last_use_us = now_us();
+    return send_body(s_note_stream, reinterpret_cast<const uint8_t *>(s_note_data), s_note_len, s_note_last);
+}
+
+extern "C" bool muse_journal_chunk(const char *data, size_t n, const char *start_session, bool last)
+{
+    if (!s_cmds) return false;
+    if (!s_note_done) s_note_done = xSemaphoreCreateBinary();
+    if (!s_note_done) return false;
+    s_note_data = data;
+    s_note_len = n;
+    s_note_start = start_session;
+    s_note_last = last;
+    cmd_t cmd = { CMD_JOURNAL, 0, nullptr };
+    if (!xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(1000))) return false;
+    while (!xSemaphoreTake(s_note_done, pdMS_TO_TICKS(500))) muse_journal_feed();
+    s_note_data = s_note_start = nullptr;
+    return s_note_ok;
+}
+
+extern "C" void muse_journal_abort(void)
+{
+    muse_journal_chunk(nullptr, 0, nullptr, false);
+}
+
+extern "C" bool muse_journal_ack(void)
+{
+    int64_t deadline = now_us() + 45000000;
+    while (!s_note_result.load() && muse_journal_valid() && now_us() < deadline) {
+        muse_journal_feed();
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return s_note_result.load() == 1;
+}
+#endif
+
 static void handle(const cmd_t &cmd)
 {
     switch (cmd.type) {
+#if CONFIG_MUSE_LONG_NOTES
+    case CMD_JOURNAL:
+        s_note_ok = journal_data();
+        xSemaphoreGive(s_note_done);
+        break;
+#endif
     case CMD_CONNECT:
         if (s_turn.phase == P_IDLE && !call_busy()) {
             disconnect("reconnect requested");

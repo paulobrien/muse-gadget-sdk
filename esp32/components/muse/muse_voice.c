@@ -34,6 +34,13 @@
 #include "muse_adpcm.h"
 #include "muse_audio.h"
 #include "muse_mic_ring.h"
+#if CONFIG_MUSE_LONG_NOTES
+#include "muse_journal.h"
+#include "../muse_gadget_ble/mg_opus.h"
+#define JOURNAL_STACK MG_OPUS_ENCODE_STACK
+#else
+#define JOURNAL_STACK 0
+#endif
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_input.h"
@@ -2929,6 +2936,20 @@ static void note_toggled(bool on)
 #endif
 }
 
+#if CONFIG_MUSE_LONG_NOTES
+void muse_journal_feed(void)
+{
+    voice_fed();
+    if (atomic_load(&s_shutdown)) muse_journal_leave();
+    /* Never replay a press made during a review as a new call. */
+    muse_input_event_t ev;
+    while (xQueueReceive(s_queue, &ev, 0) == pdTRUE) {
+        muse_input_clear_call_pending(ev.mark);
+        muse_journal_leave();
+    }
+}
+#endif
+
 static void voice_task(void *arg)
 {
     bool pending_down = false;
@@ -2945,6 +2966,18 @@ static void voice_task(void *arg)
         if (!pending_down) {
             muse_input_event_t ev;
             claim_audio(false);
+#if CONFIG_MUSE_LONG_NOTES
+            if (muse_journal_pending()) {
+                AT("voice notes");
+                set_resting(false);
+                atomic_store(&s_wifi_turn, true);
+                muse_wifi_power(MUSE_WIFI_FULL);
+                pre_reset();
+                muse_journal_run();
+                pre_reset();
+                continue;
+            }
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             face_update();
 #endif
@@ -3393,7 +3426,7 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
     }
     /* Stack in PSRAM if there is any (this task never writes flash) to spare internal RAM for Wi-Fi/BLE;
      * a musegadgets BLE build with Opus adds its encoder's (mg_voice.h). */
-    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144 + MG_VOICE_ENCODER_STACK, NULL, 6, &s_voice_task,
+    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144 + MG_VOICE_ENCODER_STACK + JOURNAL_STACK, NULL, 6, &s_voice_task,
                                         MUSE_AUDIO_CORE, MUSE_BIG_CAPS) != pdPASS) {
         /* Without the task nothing would ever rest the codecs, which
          * muse_audio_init() left open: on the Watcher that's ~33 mA. */
@@ -3461,6 +3494,9 @@ int muse_voice_notes_saved(void)
 
 void muse_voice_notes_forget(void)
 {
+#if CONFIG_MUSE_LONG_NOTES
+    muse_journal_forget();
+#endif
     atomic_fetch_add(&s_notes_owner, 1);
     muse_state_nudge();   /* a resting voice task drops them now (held_due), not at its next look */
 }
