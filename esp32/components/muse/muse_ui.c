@@ -16,6 +16,7 @@
 
 #include "muse_theme_lvgl.h"
 #include "muse_ui.h"
+#include "muse_face_controls.h"
 #include "muse_home.h"
 #include "muse_swipe.h"
 #include "muse_mic_ring.h"
@@ -1830,12 +1831,14 @@ static void layout_read(int size)
 static void build_answer(lv_obj_t *face, int ring_in)
 {
     int spk_r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
-    int spk_x = -s_w / 2 + 8 + spk_r, spk_y = -s_h / 2 + 8 + spk_r;
-    if (muse_board->round) {
-        spk_y = -ring_in * 5 / 8;
-        int d = ring_in - spk_r - 4;   /* just inside the ring, even when swollen */
-        spk_x = -(int)sqrtf((float)(d * d - spk_y * spk_y));
-    }
+#if CONFIG_MUSE_ENHANCED_UI
+    const bool mirrored = true;
+#else
+    const bool mirrored = false;
+#endif
+    muse_control_pos_t speaker = muse_speaker_position(s_w, s_h, muse_board->round,
+                                                       ring_in, spk_r, mirrored);
+    int spk_x = speaker.x, spk_y = speaker.y;
     const lv_font_t *font = caption_font();
     int cw = lv_font_get_glyph_width(font, 'M', ' ');
     int pitch = lv_font_get_line_height(font) + CAPTION_LINE_SPACE;

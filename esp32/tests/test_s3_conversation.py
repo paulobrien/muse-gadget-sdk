@@ -9,6 +9,30 @@ MUSE=ROOT/'components/muse'
 
 
 class S3Conversation(unittest.TestCase):
+    def test_face_controls_clear_button_hints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'controls.c'
+            src.write_text(r"""
+#include "muse_face_controls.h"
+#include <assert.h>
+int main(void) {
+    muse_control_pos_t p = muse_speaker_position(368, 448, false, 174, 36, true);
+    assert(p.x == -140 && p.y == -180);
+    p = muse_speaker_position(466, 466, true, 223, 36, false);
+    assert(p.x == -119 && p.y == -139);
+    p = muse_speaker_position(466, 466, true, 223, 36, true);
+    assert(p.x < -36 && p.y < 0);
+    assert(p.x*p.x + p.y*p.y <= (223-36-4)*(223-36-4));
+    // Both variants put a 26 or 28 px hint at (153,-129).
+    int dx = 153 + p.x, dy = -129 - p.y;
+    assert(dx*dx + dy*dy >= (32+14+6)*(32+14+6));
+}
+""")
+            exe = Path(tmp) / 'controls'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', '-I', str(MUSE),
+                            str(src), '-lm', '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_edge_fade_keeps_channels_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'fade.c'
