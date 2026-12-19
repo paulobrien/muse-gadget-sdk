@@ -30,6 +30,9 @@
 #endif
 
 #include "muse_link.h"
+#if CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_rotation.h"
+#endif
 #include "muse_owner_keys.h"
 #include "muse_server_hosts.h"
 
@@ -80,7 +83,12 @@ static atomic_bool s_conversation;
 static atomic_bool s_greeting = true;
 #endif
 #if CONFIG_MUSE_MOTION_GESTURES
+#if CONFIG_MUSE_SCREEN_ROTATION
+static atomic_int s_rotation = MUSE_ROTATE_AUTO, s_upright;
+static atomic_bool s_lift_wake = true, s_face_down_quiet;
+#else
 static atomic_bool s_lift_wake, s_face_down_quiet;
+#endif
 #endif
 #if CONFIG_MUSE_APP_VIEW
 static bool s_apps_on;
@@ -198,6 +206,10 @@ esp_err_t muse_settings_init(void)
     uint8_t b;
 #if CONFIG_MUSE_MOTION_GESTURES
     if (nvs_get_u8(s_nvs, "lift_wake", &b) == ESP_OK) atomic_store(&s_lift_wake, b != 0);
+#if CONFIG_MUSE_SCREEN_ROTATION
+    if (nvs_get_u8(s_nvs, "rotation", &b) == ESP_OK && b <= MUSE_ROTATE_AUTO) atomic_store(&s_rotation, b);
+    if (nvs_get_u8(s_nvs, "upright", &b) == ESP_OK && b < 4) atomic_store(&s_upright, b);
+#endif
     if (nvs_get_u8(s_nvs, "face_quiet", &b) == ESP_OK) atomic_store(&s_face_down_quiet, b != 0);
 #endif
 #if CONFIG_MUSE_UI_THEME
@@ -386,6 +398,20 @@ bool muse_settings_ble_on(void) { return s.ble_on; }
 bool muse_settings_voice_notes(void) { return atomic_load(&s_voice_notes); }
 #if CONFIG_MUSE_MOTION_GESTURES
 bool muse_settings_lift_wake(void) { return atomic_load(&s_lift_wake); }
+#if CONFIG_MUSE_SCREEN_ROTATION
+int muse_settings_rotation(void) { return atomic_load(&s_rotation); }
+int muse_settings_upright(void) { return atomic_load(&s_upright); }
+void muse_settings_set_rotation(int mode)
+{
+    if (mode < 0 || mode > MUSE_ROTATE_AUTO || atomic_exchange(&s_rotation, mode) == mode) return;
+    save_u8("rotation", mode);
+}
+void muse_settings_set_upright(int edge)
+{
+    if (edge < 0 || edge > 3 || atomic_exchange(&s_upright, edge) == edge) return;
+    save_u8("upright", edge);
+}
+#endif
 bool muse_settings_face_down_quiet(void) { return atomic_load(&s_face_down_quiet); }
 void muse_settings_set_lift_wake(bool on)
 {

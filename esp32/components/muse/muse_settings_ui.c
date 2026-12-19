@@ -52,6 +52,10 @@
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
 #include "muse_settings.h"
+#if CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_motion.h"
+#include "muse_rotation.h"
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
 #endif
@@ -2206,11 +2210,50 @@ static void on_face_quiet_sw(lv_event_t *e)
 }
 #endif
 
+#if CONFIG_MUSE_SCREEN_ROTATION
+static lv_obj_t *s_angle_label, *s_upright_label;
+
+static void show_angle(void)
+{
+    static const char *const names[] = {"Upright", "90°", "180°", "270°", "Auto"};
+    lv_label_set_text(s_angle_label, names[muse_settings_rotation()]);
+}
+
+static void on_angle(lv_event_t *e)
+{
+    (void)e;
+    int next = (muse_settings_rotation() + 1) % (MUSE_ROTATE_AUTO + 1);
+    if (!muse_board->round && (next & 1)) ++next;
+    muse_settings_set_rotation(next);
+    show_angle();
+    lv_label_set_text(s_upright_label, "Set upright");
+}
+
+static void on_upright(lv_event_t *e)
+{
+    (void)e;
+    int edge = muse_motion_edge();
+    if (muse_settings_rotation() != MUSE_ROTATE_AUTO || edge < 0) {
+        lv_label_set_text(s_upright_label, "Use Auto and hold upright");
+        return;
+    }
+    muse_settings_set_upright(edge);
+    lv_label_set_text(s_upright_label, "Upright saved");
+}
+#endif
+
 static void build_sleep_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_sleep = page(tile, "Display", true, &list);
     s_sleep_shown = -1;
+#if CONFIG_MUSE_SCREEN_ROTATION
+    row(list, NULL, "Orientation", &s_angle_label, on_angle, NULL);
+    show_angle();
+    switch_row(list, "Lift to wake", muse_settings_lift_wake(), on_lift_sw);
+    button(list, "Set upright", COLOR_ACCENT, on_upright, &s_upright_label);
+    note(list, "In Auto, hold with buttons on the right for one second, then tap Set upright to calibrate.");
+#endif
     if (!muse_board->epaper) {
         s_bright_sl = slider(list, "Brightness", 10, 100, muse_settings_brightness(), &s_bright_val, on_bright);
         set_val(s_bright_val, "%d%%", muse_settings_brightness());
@@ -2236,7 +2279,9 @@ static void build_sleep_page(lv_obj_t *tile)
     }
     note(list, "On USB the screen times out as on battery. Tap the screen, press a button or plug in USB to wake.");
 #if CONFIG_MUSE_MOTION_GESTURES
+#if !CONFIG_MUSE_SCREEN_ROTATION
     switch_row(list, "Lift to wake", muse_settings_lift_wake(), on_lift_sw);
+#endif
     switch_row(list, "Face-down quiet", muse_settings_face_down_quiet(), on_face_quiet_sw);
     note(list, "Lift to wake: lift and tilt the screen toward you. "
                "Face-down quiet silences playback until you turn it back. "
