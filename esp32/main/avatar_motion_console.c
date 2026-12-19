@@ -120,7 +120,7 @@ static void export_task(void *arg) {
     fflush(stdout);atomic_store(&s_busy,false);vTaskDeleteWithCaps(NULL);
 }
 bool avatar_motion_console(const char *line) {
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
 #if CONFIG_MUSE_S3_CONVERSATION
     if(!strcmp(line,"voice.metrics")) { muse_voice_metrics(); return true; }
 #endif

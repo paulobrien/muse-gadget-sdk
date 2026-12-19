@@ -89,7 +89,7 @@ void heap_caps_free(void *p) {if(p){allocations--;free(p);}}
  * memory separately, including the task stack and scheduler overhead. */
 static size_t wake_sram=54*1024;
 size_t heap_caps_get_free_size(unsigned caps) {
-    if(CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && scenario==9 && (caps&MALLOC_CAP_INTERNAL))
+    if(CONFIG_MUSE_ENHANCED_UI && scenario==9 && (caps&MALLOC_CAP_INTERNAL))
         return wake_sram;
     return scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;
 }
@@ -142,7 +142,7 @@ static void start_worker(void) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);scenario=atoi(argv[1]);if(scenario==2)decode_cost=70000;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
     assert(call_fps()==8 && !muse_avatar_motion_set_call_fps(9));
     if(scenario==7)assert(muse_avatar_motion_set_call_fps(0));
     if(scenario>=10)mode=MUSE_MODE_LISTENING;
@@ -151,7 +151,7 @@ int main(int argc,char **argv) {
 #endif
     if(scenario==8)decode_cost=150000; /* over two frame intervals: decoding never catches up */
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
     if(scenario==9) {
         muse_pose_t pose={.mode=MUSE_MODE_IDLE};
         wake_sram=48*1024-1;
@@ -282,16 +282,16 @@ class AvatarMotionRuntime(unittest.TestCase):
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             (stage / 'pack.dat').write_bytes(bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8}))
             exe = str(stage / 'motion')
-            for s318 in (0, 1):
-                subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', f'-DCONFIG_MUSE_BOARD_WAVESHARE_S3_18={s318}', '-D_POSIX_C_SOURCE=200809L',
+            for enhanced in (0, 1):
+                subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', f'-DCONFIG_MUSE_ENHANCED_UI={enhanced}', '-D_POSIX_C_SOURCE=200809L',
                     '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                     *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-                for scenario in range(15 if s318 else 10):
-                    with self.subTest(scenario=scenario,s318=s318):
+                for scenario in range(15 if enhanced else 10):
+                    with self.subTest(scenario=scenario,enhanced=enhanced):
                         subprocess.run([exe, str(scenario)], check=True, timeout=10,
                             env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 
-    def test_s318_workspace(self):
+    def test_enhanced_workspace(self):
         """The matte queue and decoder reuse scratch. Count the larger one exactly once."""
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
@@ -299,7 +299,7 @@ class AvatarMotionRuntime(unittest.TestCase):
             (stage / 'test.c').write_text("""#include <assert.h>
 #include <string.h>
 #define CONFIG_MUSE_AVATAR_WHITE_MATTE 1
-#define CONFIG_MUSE_BOARD_WAVESHARE_S3_18 1
+#define CONFIG_MUSE_ENHANCED_UI 1
 #include "motion.c"
 int main(void) {
     assert(workspace_bytes(96,96)==MUSE_AVATAR_FRAME_MAX);

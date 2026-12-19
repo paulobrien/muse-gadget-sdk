@@ -460,7 +460,7 @@ class AvatarBudget(unittest.TestCase):
         source = (ROOT / 'main/avatar_sync.c').read_text()
         budget = source[source.index('#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n#define AVATAR_PEAK'):
                         source.index('#if CONFIG_SPIRAM_FETCH_INSTRUCTIONS')]
-        budget += source[source.index('#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_REALTIME_VOICE'):source.index('static atomic_bool s_probe_busy;')]
+        budget += source[source.index('#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_REALTIME_VOICE'):source.index('static atomic_bool s_probe_busy;')]
         retry = re.search(r'^#define SAVE_RETRY_MIN_US .*?^static int64_t s_save_retry_at, s_save_retry_wait;\n',
                           source, re.S | re.M).group()
         ops = re.search(r'^static const avatar_request_ops_t s_ops = \{.*?\};\n', source, re.S | re.M).group()

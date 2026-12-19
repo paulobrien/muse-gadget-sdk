@@ -59,7 +59,7 @@
 /* On the S3 1.8 with live calls, the 466px raw still, matted copy and alpha
  * leave less than the animation decoder's startup reserve. Bound only the
  * local decode. Keep the server rendition, identity and asset bindings. */
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_REALTIME_VOICE && CONFIG_MUSE_AVATAR_ANIMATIONS
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_REALTIME_VOICE && CONFIG_MUSE_AVATAR_ANIMATIONS
 #define LOCAL_STILL_EDGE 224
 #else
 #define LOCAL_STILL_EDGE AVATAR_WEBP_MAX_EDGE
@@ -981,7 +981,7 @@ static void worker_task(void *arg) {
                 }
             }
         }
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
         if (loaded && s_have_binding && online && !muse_state_asleep() && !busy() && !cancelled(generation))
             avatar_cloud_tick();
 #endif
@@ -997,7 +997,7 @@ static void worker_kick(void) {
     muse_state_nudge();
     bool expected = false;
     if (!atomic_compare_exchange_strong(&s_worker_busy, &expected, true)) return;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
     const unsigned stack = 16384;
 #else
     const unsigned stack = 8192;

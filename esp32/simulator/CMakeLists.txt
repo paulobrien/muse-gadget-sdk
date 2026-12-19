@@ -397,7 +397,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     target_link_libraries(muse_call_tap_ui_test PRIVATE ${caption_libraries})
     target_compile_options(muse_call_tap_ui_test PRIVATE ${caption_compile_options})
     target_compile_definitions(muse_call_tap_ui_test PRIVATE CONFIG_MUSE_AVATAR_SYNC=1 CONFIG_MUSE_AVATAR_ANIMATIONS=1
-        CONFIG_MUSE_TAP_TO_INTERRUPT=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_18=1 CONFIG_MUSE_REALTIME_VOICE=1)
+        CONFIG_MUSE_TAP_TO_INTERRUPT=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_18=1 CONFIG_MUSE_ENHANCED_UI=1 CONFIG_MUSE_REALTIME_VOICE=1)
     if(MUSE_SIM_SANITIZERS)
         target_link_options(muse_call_tap_ui_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()

@@ -683,7 +683,7 @@ static bool s_caption_shown;
 static lv_obj_t *s_state_lbl;
 static lv_obj_t *s_name_lbl;    /* this gadget's own name, to tell it from the next one */
 static lv_obj_t *s_power_lbl;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
 static lv_obj_t *s_charge_icon;
 #endif
 static lv_obj_t *s_caption_lbl;
@@ -822,7 +822,7 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
  * each with its own open decoder, so each one takes its own strip: with one
  * shared strip, a tile blended rows the other had just scaled into it.
  */
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* Keep the native progress arc below Muse. Black video backgrounds include
  * a small amount of compression noise. The separate mic overlay is unchanged. */
 #define MUSE_RING_BEHIND 1
@@ -1566,7 +1566,7 @@ static void build_speaker(lv_obj_t *face, int x, int y)
     show_speaker(muse_settings_speaker_on());
 }
 
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
 static void build_power_badge(lv_obj_t *face, int x, int y)
 {
     lv_obj_t *badge = lv_obj_create(face);
@@ -1887,7 +1887,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
 
     if (muse_board->touch && !muse_board->rim_controls && !s_home) {
         build_speaker(face, spk_x, spk_y);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
         build_power_badge(face, -spk_x, spk_y);
 #endif
     }
@@ -3862,7 +3862,7 @@ static void update_power(float now)
 
     muse_power_t p = muse_state_power();
     char buf[32];
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
     if (s_charge_icon) {
         if (p.battery_pct < 0) strlcpy(buf, p.usb ? "USB" : "--", sizeof(buf));
         else snprintf(buf, sizeof(buf), "%d%%", p.battery_pct);

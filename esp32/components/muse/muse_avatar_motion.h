@@ -20,7 +20,7 @@ const muse_avatar_image_t *muse_avatar_motion_acquire(void);
 void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32]);
 void muse_avatar_motion_enable(bool enabled);
 void muse_avatar_motion_status(void);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
 bool muse_avatar_motion_set_call_fps(unsigned fps);
 #endif
 unsigned muse_avatar_motion_cached_coverage(const uint8_t source[32],const uint8_t binding[32]);

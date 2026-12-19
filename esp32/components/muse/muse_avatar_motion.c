@@ -36,7 +36,7 @@
  * after boot. */
 #define RESERVE (512*1024)
 #define MOTION_STACK_BYTES 6144
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
 /* An online S3-18 can have 54 KiB of DMA-capable SRAM before task
  * creation. Count the stack and task overhead once in the 48 KiB budget.
  * Recheck inside the task, keeping 8 KiB above tinyh264's 32 KiB floor. */
@@ -70,7 +70,7 @@ void muse_avatar_motion_seen(uint32_t revision) {
 static atomic_uint s_frames,s_errors,s_dec_us,s_peak_us,s_loaded,s_allocated,s_late,s_decoded,s_skipped;
 static atomic_uint s_coverage;
 static atomic_uint s_call_frames;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
 /* Volatile trial setting. Zero restores the usual audio-only pause. */
 static atomic_uint s_call_fps=8;
 bool muse_avatar_motion_set_call_fps(unsigned fps) {
@@ -181,10 +181,10 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
 #endif
 }
 /* The decoder and the background flood fill use this buffer at different times.
- * Budget the same size we allocate, including the S3-18 matte queue. */
+ * Budget the same size we allocate, including the enhanced matte queue. */
 static size_t workspace_bytes(int w,int h) {
     size_t n=MUSE_AVATAR_FRAME_MAX;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_WHITE_MATTE
     size_t queue=(size_t)w*h*sizeof(uint16_t);
     if(queue>n)n=queue;
 #else
@@ -206,8 +206,8 @@ unsigned muse_avatar_motion_cached_coverage(const uint8_t source[32],const uint8
     heap_caps_free(bytes);
     return pack.coverage;
 }
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
-/* The S3-18 canvas is black. A paused call can keep the last video frame,
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* The enhanced canvas is black. A paused call can keep the last video frame,
  * so composite its white surround before publication, never in the UI. */
 static inline bool paper_white(uint16_t p) {
     return (p>>11)>=29 && ((p>>5)&63)>=58 && (p&31)>=29;
@@ -253,7 +253,7 @@ static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned e
     if(!pixels) {heap_caps_free(f);return NULL;}
     for(int y=0;y<h;y++) for(int x=0;x<w;x++)
         pixels[(size_t)y*w+x]=rgb(pic->y[(size_t)y*pic->y_stride+x],pic->u[(size_t)(y/2)*pic->c_stride+x/2],pic->v[(size_t)(y/2)*pic->c_stride+x/2]);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_WHITE_MATTE
     /* The decoder input can be reused after copying the complete picture. */
     black_surround(pixels,w,h,(uint16_t *)scratch);
 #if CONFIG_MUSE_S3_CONVERSATION
@@ -456,7 +456,7 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
        pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
     if(bound && !atomic_load(&s_failed) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_ENHANCED_UI
         /* Avoid repeatedly creating a task and reading flash during a
          * transfer when the decoder cannot start yet. */
         if(atomic_load(&s_running))return;

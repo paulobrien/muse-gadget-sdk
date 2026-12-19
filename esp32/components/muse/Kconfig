@@ -14,6 +14,15 @@
 
 menu "Muse"
 
+    config MUSE_ENHANCED_UI
+        bool "Enhanced touch controls, avatar rendering and Wi-Fi setup"
+        depends on MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_175C
+        default y if MUSE_BOARD_WAVESHARE_S3_18
+        help
+            Use mirrored speaker and battery controls, the low-memory animation
+            path and optional cloud animation packs. The phone Wi-Fi portal
+            also needs QR codes. Live voice and avatar sync remain opt-in.
+
     config MUSE_UI_THEME
         bool "Light and dark appearance"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK
@@ -904,15 +913,15 @@ if MUSE_REALTIME_VOICE
 
     config MUSE_S3_CONVERSATION
         bool
-        default y if MUSE_BOARD_WAVESHARE_S3_18 && MUSE_AVATAR_ANIMATIONS && MUSE_TAP_TO_INTERRUPT && !MUSE_GADGET_BLE_AUDIO
+        default y if MUSE_ENHANCED_UI && MUSE_AVATAR_ANIMATIONS && MUSE_TAP_TO_INTERRUPT && !MUSE_GADGET_BLE_AUDIO
 
     config MUSE_TAP_TO_INTERRUPT
-        bool "Tap the S3-18 avatar to interrupt a hands-free reply"
-        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_AUDIO
+        bool "Tap the avatar to interrupt a hands-free reply"
+        depends on MUSE_ENHANCED_UI && !MUSE_GADGET_BLE_AUDIO
         default n
         help
             While Muse is speaking, a short tap on the avatar interrupts
-            playback and leaves the Wi-Fi call open. BOOT still hangs up.
+            playback and leaves the Wi-Fi call open. The call button still hangs up.
             Works with half duplex and with software echo cancellation.
 
     config MUSE_REALTIME_VOICE_AEC_DUPLEX
