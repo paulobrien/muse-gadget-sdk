@@ -9,6 +9,7 @@
  * limitations under the License.
  */
 #include "muse_avatar_motion.h"
+#include "muse_avatar_fade.h"
 #include "muse_mem.h"
 #include "muse_vdec.h"
 #include "muse_vstream.h"
@@ -266,8 +267,7 @@ static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned e
             unsigned u=x<5?side[x]:x>=w-5?side[w-1-x]:256;
             unsigned a=(v*u+128)>>8;
             uint16_t *p=pixels+y*w+x;
-            unsigned rb=(((*p&0xf81fu)*a)>>8)&0xf81fu;
-            *p=(uint16_t)(rb|((((*p&0x07e0u)*a)>>8)&0x07e0u));
+            *p=muse_avatar_fade_rgb565(*p,a);
         }
     }
 #endif

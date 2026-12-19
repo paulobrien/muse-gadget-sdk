@@ -9,6 +9,32 @@ MUSE=ROOT/'components/muse'
 
 
 class S3Conversation(unittest.TestCase):
+    def test_edge_fade_keeps_channels_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'fade.c'
+            src.write_text(r"""
+#include "muse_avatar_fade.h"
+#include <assert.h>
+int main(void) {
+    // The second row from the bottom used to turn red into blue (0x0018).
+    assert(muse_avatar_fade_rgb565(0xf800, 5) == 0);
+    for (unsigned p = 0; p <= UINT16_MAX; ++p) {
+        for (unsigned a = 0; a <= 256; ++a) {
+            uint16_t v = muse_avatar_fade_rgb565(p, a);
+            const unsigned channels[] = {0xf800, 0x07e0, 0x001f};
+            for (unsigned i = 0; i < 3; ++i) {
+                unsigned mask = channels[i];
+                assert((v & mask) == ((((p & mask) * a) / 256) & mask));
+            }
+        }
+    }
+}
+""")
+            exe = Path(tmp) / 'fade'
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(MUSE), str(src), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_metrics_and_all_pack_subsets(self):
         with tempfile.TemporaryDirectory() as tmp:
             src=Path(tmp)/'metrics.c'
