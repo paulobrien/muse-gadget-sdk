@@ -47,10 +47,18 @@
 #include "muse_pmu.h"
 #if CONFIG_MUSE_MOTION_GESTURES
 #include "qmi8658_motion.h"
+#include "s3_18_motion.h"
 
 static esp_err_t motion_enable(bool enable)
 {
     return muse_qmi8658_enable(bsp_i2c_get_handle(), enable);
+}
+
+static esp_err_t motion_read(muse_motion_sample_t *out)
+{
+    esp_err_t err = muse_qmi8658_read(out);
+    if (err == ESP_OK) *out = muse_s3_18_axes(*out);
+    return err;
 }
 #endif
 
@@ -266,7 +274,7 @@ static const muse_board_t s_board = {
     .read_power = muse_pmu_read_power,
 #if CONFIG_MUSE_MOTION_GESTURES
     .motion_enable = motion_enable,
-    .motion_read = muse_qmi8658_read,
+    .motion_read = motion_read,
 #endif
     .power_off = muse_pmu_power_off,
 };
