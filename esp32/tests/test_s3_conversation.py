@@ -22,6 +22,7 @@ int main(void) {
     assert(p.x == -119 && p.y == -139);
     p = muse_speaker_position(466, 466, true, 223, 36, true);
     assert(p.x < -36 && p.y < 0);
+    assert(2 * (-p.x - 36 - 4) >= 6 * 16);  // pairing suffix
     assert(p.x*p.x + p.y*p.y <= (223-36-4)*(223-36-4));
     // Both variants put a 26 or 28 px hint at (153,-129).
     int dx = 153 + p.x, dy = -129 - p.y;

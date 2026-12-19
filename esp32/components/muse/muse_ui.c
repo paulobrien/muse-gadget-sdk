@@ -683,6 +683,7 @@ static bool s_caption_shown;
 #endif
 static lv_obj_t *s_state_lbl;
 static lv_obj_t *s_name_lbl;    /* this gadget's own name, to tell it from the next one */
+static int s_name_space;
 static lv_obj_t *s_power_lbl;
 #if CONFIG_MUSE_ENHANCED_UI
 static lv_obj_t *s_charge_icon;
@@ -1892,6 +1893,8 @@ static void build_answer(lv_obj_t *face, int ring_in)
         build_speaker(face, spk_x, spk_y);
 #if CONFIG_MUSE_ENHANCED_UI
         build_power_badge(face, -spk_x, spk_y);
+        /* Leave the pairing name between the two circles on a round face. */
+        if (muse_board->round) s_name_space = 2 * (-spk_x - spk_r - 4);
 #endif
     }
 
@@ -2410,6 +2413,7 @@ static void build_screen(void)
      * Muse app. update_chrome() fills it in, shortens it to the hex tail on a
      * screen too narrow for the whole thing, and empties it once paired. */
     s_name_lbl = make_label(face, s_small ? &lv_font_unscii_8 : &lv_font_unscii_16, COLOR_DIM);
+    s_name_space = muse_board->rim_controls ? 280 : s_w;
     /* Under the state, which a small screen draws in unscii-8 or, with accented
      * letters, the caption font's 16 px (update_status). */
     int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
@@ -3584,7 +3588,7 @@ static void update_chrome(float now)
 #if LV_USE_SNAPSHOT
     if (!paired && s_bench_demo) shown = "MuseGadget-DEMO";
 #endif
-    if (name_cw > 0 && (int)strlen(shown) * name_cw > (muse_board->rim_controls ? 280 : s_w)) {
+    if (name_cw > 0 && (int)strlen(shown) * name_cw > s_name_space) {
         const char *tail = strrchr(shown, '-');
         if (tail && tail[1]) {
             shown = tail + 1;
