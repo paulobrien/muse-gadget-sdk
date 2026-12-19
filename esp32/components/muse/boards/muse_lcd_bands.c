@@ -299,7 +299,7 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
     (void)disp;
     (void)panel;
     (void)ctx;
-    band_t b = { data, x1, y1, x2, y2, s_band_gen + 1 };
+    band_t b = { .data = data, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2, .gen = s_band_gen + 1 };
 #if CONFIG_MUSE_SCREEN_ROTATION
     /* A redraw can start while the previous band is still on the wire. */
     b.turn = muse_display_turn();
