@@ -75,6 +75,10 @@ static struct {
 static SemaphoreHandle_t s_lock;
 /* StopWatch samples this at the next press, never during an active call. */
 static atomic_bool s_voice_notes;
+#if CONFIG_MUSE_S3_CONVERSATION
+static atomic_bool s_conversation;
+static atomic_bool s_greeting = true;
+#endif
 #if CONFIG_MUSE_MOTION_GESTURES
 static atomic_bool s_lift_wake, s_face_down_quiet;
 #endif
@@ -214,6 +218,10 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "voice_notes", &b) == ESP_OK) {
         atomic_store(&s_voice_notes, b != 0);
     }
+#endif
+#if CONFIG_MUSE_S3_CONVERSATION
+    if (nvs_get_u8(s_nvs, "conversation", &b) == ESP_OK) atomic_store(&s_conversation, b == 1);
+    if (nvs_get_u8(s_nvs, "call_greeting", &b) == ESP_OK) atomic_store(&s_greeting, b != 0);
 #endif
     load_u8("bright", &s.brightness);
     nvs_get_u16(s_nvs, "sleep_s", &s.sleep_s);
@@ -388,6 +396,19 @@ void muse_settings_set_face_down_quiet(bool on)
 {
     atomic_store(&s_face_down_quiet, on);
     save_u8("face_quiet", on);
+}
+#endif
+
+#if CONFIG_MUSE_S3_CONVERSATION
+bool muse_settings_conversation(void) { return atomic_load(&s_conversation); }
+bool muse_settings_greeting(void) { return atomic_load(&s_greeting); }
+void muse_settings_set_conversation(bool enabled) {
+    atomic_store(&s_conversation,enabled);
+    save_u8("conversation",enabled);
+}
+void muse_settings_set_greeting(bool enabled) {
+    atomic_store(&s_greeting,enabled);
+    save_u8("call_greeting",enabled);
 }
 #endif
 

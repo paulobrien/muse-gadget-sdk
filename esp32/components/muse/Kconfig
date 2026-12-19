@@ -902,6 +902,10 @@ if MUSE_REALTIME_VOICE
         bool "Muse says hello when a call starts"
         default n
 
+    config MUSE_S3_CONVERSATION
+        bool
+        default y if MUSE_BOARD_WAVESHARE_S3_18 && MUSE_AVATAR_ANIMATIONS && MUSE_TAP_TO_INTERRUPT && !MUSE_GADGET_BLE_AUDIO
+
     config MUSE_TAP_TO_INTERRUPT
         bool "Tap the S3-18 avatar to interrupt a hands-free reply"
         depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_AUDIO

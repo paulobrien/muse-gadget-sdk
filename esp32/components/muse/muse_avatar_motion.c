@@ -56,6 +56,7 @@ static unsigned s_epoch=1;
 static frame_t *s_frame;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_int s_want=-1;
+static atomic_int s_finished=-1;
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
 static atomic_int_fast64_t s_last_ui;
@@ -123,6 +124,7 @@ static void publish(frame_t *f) {
 }
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     if(!muse_avatar_personal_allowed()) return NULL;
+    if (atomic_load(&s_want)<0 && !(atomic_load(&s_coverage)&1u)) return NULL;
     portENTER_CRITICAL(&s_guard);
     frame_t *f=s_frame;
     if(!s_bound || !atomic_load(&s_enabled) || !f || f->epoch!=s_epoch) f=NULL;
@@ -253,6 +255,22 @@ static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned e
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_WHITE_MATTE
     /* The decoder input can be reused after copying the complete picture. */
     black_surround(pixels,w,h,(uint16_t *)scratch);
+#if CONFIG_MUSE_S3_CONVERSATION
+    // Constant, narrow smoothstep ramps. No per-frame edge detection to flicker.
+    static const unsigned char side[5]={0,27,90,166,229};
+    static const unsigned char hem[12]={0,5,19,40,66,96,128,160,190,216,237,251};
+    for(int y=0;y<h;y++) {
+        unsigned v=y<5?side[y]:h-1-y<12?hem[h-1-y]:256;
+        for(int x=0;x<w;x++) {
+            if(v==256 && x==5)x=w-5;
+            unsigned u=x<5?side[x]:x>=w-5?side[w-1-x]:256;
+            unsigned a=(v*u+128)>>8;
+            uint16_t *p=pixels+y*w+x;
+            unsigned rb=(((*p&0xf81fu)*a)>>8)&0xf81fu;
+            *p=(uint16_t)(rb|((((*p&0x07e0u)*a)>>8)&0x07e0u));
+        }
+    }
+#endif
 #else
     (void)scratch;
 #endif
@@ -320,7 +338,14 @@ static void run(void *arg) {
         const uint8_t *data;uint32_t size;
         if(frame==pack.clip[clip].frames) {
             /* No prediction across loop boundaries; every clip starts with an IDR. */
-            if(!pack.clip[clip].loop) {atomic_store(&s_want,MUSE_CLIP_IDLE);continue;}
+            if(!pack.clip[clip].loop) {
+                atomic_store(&s_finished,clip);
+                int old=clip;
+                atomic_compare_exchange_strong(&s_want,&old,(pack.coverage&1u)?MUSE_CLIP_IDLE:-1);
+                muse_vdec_close(dec);dec=NULL;clip=-1;
+                vTaskDelay(1);
+                continue;
+            }
             muse_vdec_close(dec);dec=NULL;continue;
         }
         if(!muse_avatar_pack_frame(&pack,(unsigned)clip,&cursor,&data,&size)) {atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;}
@@ -382,13 +407,51 @@ bool muse_avatar_motion_preview(unsigned clip) {
     if(clip>=MUSE_AVATAR_CLIPS || !(atomic_load(&s_coverage)&(1u<<clip)))return false;
     atomic_store(&s_preview,clip);atomic_store(&s_preview_until,esp_timer_get_time()+8000000);return true;
 }
+// UI task only. An explicit screen wake is distinct from returning from Settings.
+static int64_t waking_until;
+void muse_avatar_motion_wake(void) {
+    waking_until=esp_timer_get_time()+3000000;
+    atomic_store(&s_finished,-1);
+}
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
     if(!atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) {atomic_store(&s_want,-1);return;}
     unsigned coverage=atomic_load(&s_coverage);
     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
+#if CONFIG_MUSE_S3_CONVERSATION
+    static int64_t thinking_since, happy_until;
+    static bool was_happy,boot;
+    int64_t now=esp_timer_get_time();
+    if(!boot) { boot=true; muse_avatar_motion_wake(); }
+    if(pose->mode!=MUSE_MODE_THINKING) thinking_since=0;
+    else if(!thinking_since) thinking_since=now;
+    if(pose->happy>0.1f && !was_happy) {
+        happy_until=now+2800000;
+        atomic_store(&s_finished,-1);
+    }
+    was_happy=pose->happy>0.1f;
+    // Elapsed time is a local animation cue, never a claim about server tools.
+    if(thinking_since) {
+        int64_t elapsed=now-thinking_since;
+        if(elapsed>=7000000 && (coverage&(1u<<MUSE_CLIP_WAITING))) clip=MUSE_CLIP_WAITING;
+        else if(elapsed>=3000000 && (coverage&(1u<<MUSE_CLIP_MAKING))) clip=MUSE_CLIP_MAKING;
+        else if(coverage&(1u<<MUSE_CLIP_WORKING)) clip=MUSE_CLIP_WORKING;
+        waking_until=happy_until=0;
+    } else if(pose->mode==MUSE_MODE_IDLE || pose->mode==MUSE_MODE_BOOT) {
+        if(now<happy_until && (coverage&(1u<<MUSE_CLIP_CELEBRATE))) {
+            clip=MUSE_CLIP_CELEBRATE;
+            waking_until=0;
+        } else if(now<waking_until && (coverage&(1u<<MUSE_CLIP_WAKING))) clip=MUSE_CLIP_WAKING;
+    } else waking_until=happy_until=0;
+#endif
     if(pose->mode==MUSE_MODE_IDLE && pose->happy<=0.01f && esp_timer_get_time()<atomic_load(&s_preview_until)) clip=(int)atomic_load(&s_preview);
+    if(atomic_load(&s_finished)==clip) clip=MUSE_CLIP_IDLE;
+    else atomic_store(&s_finished,-1);
+    // Load once to discover coverage. A missing idle uses the breathing still
+    // and allows the decoder to shut down until another pose is requested.
+    if(coverage && !(coverage&(1u<<clip))) clip=-1;
     atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
+    if(clip<0)return;
     if((voice_phase(pose->mode) && !voice_rate(pose->mode)) ||
        pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
@@ -475,6 +538,8 @@ bool muse_avatar_motion_install_commit(void) {
     upload_release();upload_unlock();
     if(ok) {
         portENTER_CRITICAL(&s_guard);s_epoch++;portEXIT_CRITICAL(&s_guard);
+        atomic_store(&s_coverage,0);
+        atomic_store(&s_finished,-1);
         atomic_store(&s_failed,false);
     }
     return ok;

@@ -14,6 +14,7 @@
 #include "muse_avatar_pack.h"
 /* UI asks for a clip each visible home frame. Missing rigs keep the personal
  * frame; pet/speech feedback is applied to it by the UI, never another avatar. */
+void muse_avatar_motion_wake(void);
 void muse_avatar_motion_tick(const muse_pose_t *pose);
 const muse_avatar_image_t *muse_avatar_motion_acquire(void);
 void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32]);

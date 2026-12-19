@@ -409,10 +409,81 @@ bool muse_voice_reply_holds_panel(void)
     return false;
 }
 bool muse_voice_ptt_call(void) { return muse_voice_in_call() && atomic_load(&s_ptt_call); }
+#if CONFIG_MUSE_S3_CONVERSATION
+#include "esp_wifi.h"
+#include "muse_s3_timings.h"
+static portMUX_TYPE s_stats_lock=portMUX_INITIALIZER_UNLOCKED;
+enum { HISTORY=16 };
+static muse_call_stats_t s_history[HISTORY],s_stats;
+static unsigned s_saved,s_serial;
+
+static void stats_save(void) {
+    if(s_stats.began && (s_stats.stop || !s_stats.turn))s_history[s_saved++%HISTORY]=s_stats;
+}
+static void stats_begin(bool ptt) {
+    muse_power_t p=muse_state_power();
+    int rssi=0;
+    if(esp_wifi_sta_get_rssi(&rssi)!=ESP_OK)rssi=0;
+    int64_t now=esp_timer_get_time();
+    portENTER_CRITICAL(&s_stats_lock);
+    s_stats=(muse_call_stats_t){.began=now,.call=++s_serial,.ptt=ptt,.rssi=rssi,.usb=p.usb,
+        .pct_in=p.battery_pct,.pct_out=-1,.setup_ms=-1,.rx_ms=-1,.play_ms=-1};
+    portEXIT_CRITICAL(&s_stats_lock);
+}
+void muse_call_trace(int event,int64_t now,int value) {
+    portENTER_CRITICAL(&s_stats_lock);
+    if(s_stats.began && now>=s_stats.began) {
+        if(event==MUSE_TRACE_READY)s_stats.setup_ms=(now-s_stats.began)/1000;
+        if(event==MUSE_TRACE_DROP)s_stats.drops=value;
+        if(event==MUSE_TRACE_STOP) {
+            if(s_stats.stop)stats_save();
+            ++s_stats.turn;
+            s_stats.stop=now;
+            s_stats.packet=s_stats.last_rx=0;
+            s_stats.play_ms=s_stats.rx_ms=-1;
+            s_stats.max_gap_ms=s_stats.empty_runs=s_stats.write_errors=0;
+            s_stats.empty=false;
+        }
+        if(event==MUSE_TRACE_PACKET)stats_packet(&s_stats,now);
+    }
+    portEXIT_CRITICAL(&s_stats_lock);
+}
+static void stats_end(void) {
+    muse_power_t p=muse_state_power();
+    portENTER_CRITICAL(&s_stats_lock);
+    s_stats.pct_out=p.battery_pct;
+    s_stats.usb|=p.usb;
+    stats_save();
+    s_stats.began=0;
+    portEXIT_CRITICAL(&s_stats_lock);
+}
+void muse_voice_metrics(void) {
+    portENTER_CRITICAL(&s_stats_lock);
+    unsigned end=s_saved;
+    portEXIT_CRITICAL(&s_stats_lock);
+    for(unsigned i=end>HISTORY?end-HISTORY:0;i<end;i++) {
+        portENTER_CRITICAL(&s_stats_lock);
+        muse_call_stats_t s=s_history[i%HISTORY];
+        portEXIT_CRITICAL(&s_stats_lock);
+        printf("@voice_metric {\"call\":%d,\"turn\":%d,\"ptt\":%d,\"setup_ms\":%d,\"rx_ms\":%d,"
+               "\"play_ms\":%d,\"max_gap_ms\":%d,\"empty_runs\":%d,\"write_errors\":%d,"
+               "\"drops\":%d,\"rssi\":%d,\"pct_in\":%d,\"pct_out\":%d,\"usb\":%d}\n",
+               s.call,s.turn,s.ptt,s.setup_ms,s.rx_ms,s.play_ms,s.max_gap_ms,s.empty_runs,
+               s.write_errors,s.drops,s.rssi,s.pct_in,s.pct_out,s.usb);
+    }
+    printf("@voice_metrics_done\n");
+}
+static atomic_bool s_end_conversation;
+void muse_voice_end_conversation(void) {
+    if (muse_voice_ptt_call()) atomic_store(&s_end_conversation,true);
+}
+#endif
 bool muse_voice_ptt_enabled(void)
 {
 #if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
     return !muse_settings_voice_notes();
+#elif CONFIG_MUSE_S3_CONVERSATION
+    return muse_settings_conversation();
 #else
     return false;
 #endif
@@ -1564,8 +1635,9 @@ static bool held_on_waking(void)
 
 /* A waking PTT tap only wakes. Start a new, held-only ring at DOWN: none of
  * the idle pre-roll belongs to this press. UP leaves a later DOWN queued. */
-static bool ptt_held_on_waking(void)
+static bool ptt_hold_gate(bool *tap)
 {
+    (void)tap;
     s_pre_fill = 0;
     s_settle = 0;
     int64_t until = s_press_at_us + HOLD_MS * 1000LL;   /* from the press, as every other press */
@@ -1589,6 +1661,7 @@ static bool ptt_held_on_waking(void)
             s_pre_fill = 0;
             muse_mic_ring_set(false);
 #if CONFIG_MUSE_REALTIME_VOICE
+            if (tap && ev.type == MUSE_PTT_UP && ev.epoch==s_press_input_epoch && ev.at_us>=s_press_at_us) *tap=true;
             if (ev.type != MUSE_PTT_DOWN) {
                 xQueueReceive(s_queue, &ev, 0);
                 keep_call(&ev);   /* a call asked for is kept */
@@ -1606,6 +1679,8 @@ static bool ptt_held_on_waking(void)
         }
     }
 }
+
+static bool ptt_held_on_waking(void) { return ptt_hold_gate(NULL); }
 
 static void drop_rec(void)
 {
@@ -2128,6 +2203,9 @@ static void call_input(call_ui_t *c)
             c->awaiting = false;
         } else if (c->ptt && ev.type == MUSE_PTT_UP && c->held) {
             c->held = false;
+#if CONFIG_MUSE_S3_CONVERSATION
+            muse_call_trace(MUSE_TRACE_STOP,esp_timer_get_time(),0);
+#endif
             muse_state_set_level(0);
             call_view(c->live ? MUSE_VOICE_VIEW_THINKING : MUSE_VOICE_VIEW_CONNECTING);
             if (c->server_hold) {
@@ -2138,6 +2216,9 @@ static void call_input(call_ui_t *c)
             }
         }
     }
+#if CONFIG_MUSE_S3_CONVERSATION
+    if (c->ptt && atomic_exchange(&s_end_conversation,false)) c->hung_up=true;
+#endif
     if (atomic_load(&s_shutdown) || c->input_epoch != muse_input_call_epoch()) c->hung_up = true;
     if (c->release_until && (c->hung_up || c->server_hold ||
         esp_timer_get_time() >= c->release_until)) finish_release(c);
@@ -2187,6 +2268,9 @@ static void run_call(bool ptt, size_t waking_chunks)
     int64_t last_write = 0, longest_write_gap = 0;
     unsigned empty_during_speech = 0, write_errors = 0;
 #endif
+#if CONFIG_MUSE_S3_CONVERSATION
+    atomic_store(&s_end_conversation,false);
+#endif
     atomic_store(&s_ptt_call, ptt);
     call_view(MUSE_VOICE_VIEW_CONNECTING);
     muse_input_clear_call_pending(s_press_mark);
@@ -2212,6 +2296,9 @@ static void run_call(bool ptt, size_t waking_chunks)
     else if (aec) ESP_LOGI(TAG, "call: full duplex (software echo cancellation)");
 #endif
     else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse is audible");
+#if CONFIG_MUSE_S3_CONVERSATION
+    stats_begin(ptt);
+#endif
     if (ptt) {
         muse_voice_call_start_ptt();
         /* These were captured while this waking press was held. Enqueue
@@ -2234,7 +2321,11 @@ static void run_call(bool ptt, size_t waking_chunks)
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
+#if CONFIG_MUSE_S3_CONVERSATION
+                muse_state_set_caption(ptt ? "Hold BOOT to talk. Tap avatar to end." : "In a call, press to hang up");
+#else
                 muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
+#endif
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
                 caption_until = 0;
@@ -2353,6 +2444,17 @@ static void run_call(bool ptt, size_t waking_chunks)
         bool echo = !c.gate.full_duplex || (muse_settings_speaker_on() && !muse_motion_quiet());
         if (n) muse_vc_gate_playout(&c.gate, echo ? out : silence, n, now, CALL_SPEAKER_LAG_US);
         esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
+#if CONFIG_MUSE_S3_CONVERSATION
+        bool sound=false;
+        if (written==ESP_OK && muse_settings_speaker_on() && !muse_motion_quiet()) {
+            for(size_t i=0;i<n;i++) if(out[i]>128 || out[i]<-128) {sound=true;break;}
+        }
+        int64_t played_us=esp_timer_get_time();
+        bool playing=muse_voice_call_view()==MUSE_VOICE_VIEW_SPEAKING && !flushed && !c.hung_up;
+        portENTER_CRITICAL(&s_stats_lock);
+        stats_write(&s_stats,played_us,n!=0,sound,written==ESP_OK,playing);
+        portEXIT_CRITICAL(&s_stats_lock);
+#endif
 #if CONFIG_MUSE_VOICE_ECHO_PROBE
         /* Never join samples across a missed chunk, a mute or a call transition. */
         if (!ptt && !duplex && c.live && !c.hung_up && !c.server_hold && !flushed &&
@@ -2411,7 +2513,11 @@ static void run_call(bool ptt, size_t waking_chunks)
             c.release_until || c.awaiting || status.sending ? MUSE_VOICE_VIEW_THINKING :
             status.working ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_READY;
         if (ptt && view == MUSE_VOICE_VIEW_READY && muse_voice_call_view() != view) {
+#if CONFIG_MUSE_S3_CONVERSATION
+            muse_state_set_caption("Hold BOOT to talk. Tap avatar to end.");
+#else
             muse_state_set_caption("Hold yellow to talk");
+#endif
         }
         /* level also animates the mouth; only LISTENING displays the meter.
          * Clear before changing modes so speaker level cannot cross into it. */
@@ -2452,6 +2558,9 @@ static void run_call(bool ptt, size_t waking_chunks)
         }
     }
     muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+#if CONFIG_MUSE_S3_CONVERSATION
+    stats_end();
+#endif
     muse_wakeword_set_ptt_turn(false);
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
     muse_aec_stop(aec);
@@ -3062,6 +3171,23 @@ static void voice_task(void *arg)
             s_settle = 0;
             s_pre_fill = 0;   /* the seed is its pre-roll */
         }
+#if CONFIG_MUSE_S3_CONVERSATION
+        // Preserve short BOOT for hands-free. Never send pre-press audio.
+        if (ptt && !synthetic && !wake && !pending_down) {
+            bool tap=false;
+            if (!ptt_hold_gate(&tap)) {
+                muse_input_clear_call_pending(s_press_mark);
+                if (muse_input_take_touch_tap()) { muse_state_make_happy(); go_idle(""); }
+                else if (tap && s_press_input_epoch == muse_input_call_epoch() && muse_voice_call_ready()) {
+                    muse_wifi_power(MUSE_WIFI_FULL);
+                    run_call(false,0);
+                } else go_idle("Call unavailable");
+                pre_reset();
+                continue;
+            }
+            wake=true; // pass only the held prefix to run_call
+        }
+#endif
         bool realtime_call = ptt;   /* the StopWatch's Wi-Fi realtime call starts at the press */
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         realtime_call = ptt && route == MG_ROUTE_WIFI;

@@ -136,6 +136,12 @@ bool muse_settings_wifi_on(void);
 bool muse_settings_ble_on(void);
 /* StopWatch: false selects realtime PTT; true selects voice notes only. */
 bool muse_settings_voice_notes(void);
+#if CONFIG_MUSE_S3_CONVERSATION
+bool muse_settings_conversation(void);
+void muse_settings_set_conversation(bool enabled);
+bool muse_settings_greeting(void);
+void muse_settings_set_greeting(bool enabled);
+#endif
 void muse_settings_set_voice_notes(bool on);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 bool muse_settings_wakeword_on(void);   /* hands-free listening opt-in; default off */

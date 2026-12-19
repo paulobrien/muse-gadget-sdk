@@ -17,15 +17,14 @@ bool avatar_clip_refs_parse(const char *json,size_t len,avatar_clip_refs_t *out)
     cJSON *a=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root,"result"),"avatar");
     cJSON *v=cJSON_GetObjectItemCaseSensitive(a,"video_variants");
     static const char *const names[]={"idle","waking","working","making_something","waiting_for_subagents","milestone_level_up"};
-    bool valid=cJSON_IsObject(v);
+    bool valid=cJSON_IsObject(v),any=false;
     memset(out->path,0,sizeof(out->path));
     /* Each clip is {"light": URL, "dark": URL} of Gadget API avatar URLs. */
     for (unsigned i=0;valid && i<MUSE_AVATAR_CLIPS;i++) {
         const cJSON *p=cJSON_GetObjectItemCaseSensitive(v,names[i]);
         if (!p || cJSON_IsNull(p)) continue;
         const char *url=cJSON_IsObject(p)?avatar_identity_pick_url(p,sizeof(out->path[i])):NULL;
-        valid=url!=NULL;
-        if (valid) strcpy(out->path[i],url);
+        if (url) { strcpy(out->path[i],url); any=true; }
     }
-    cJSON_Delete(root); return valid && out->path[MUSE_CLIP_IDLE][0];
+    cJSON_Delete(root); return valid && any;
 }

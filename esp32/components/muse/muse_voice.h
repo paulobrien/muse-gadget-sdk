@@ -58,6 +58,10 @@ void muse_voice_set_duplex_gate(bool on);
  * (it holds a lit panel until it ends; it never wakes a dark one). Any task. */
 bool muse_voice_reply_holds_panel(void);
 bool muse_voice_ptt_call(void);
+#if CONFIG_MUSE_S3_CONVERSATION
+void muse_voice_end_conversation(void);
+void muse_voice_metrics(void);
+#endif
 bool muse_voice_ptt_enabled(void);   /* next press, not the current call */
 const char *muse_voice_call_label(void);   /* NULL outside a PTT call */
 const char *muse_voice_call_hint(void);    /* yellow button, NULL outside PTT */

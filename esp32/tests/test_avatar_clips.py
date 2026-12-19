@@ -266,6 +266,9 @@ int main(void) {
     assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
     assert(!strcmp(refs.identity.path,AV "variant=base&media=image&appearance=light&size=512&format=webp"));
     assert(avatar_identity_source_len(refs.identity.path)==strlen(AV "variant=base&media=image&appearance=light"));
+    const char *poses="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":null,\"waking\":{\"dark\":\"" AV "variant=waking&media=video&appearance=dark\"}}}}}";
+    assert(avatar_clip_refs_parse(poses,strlen(poses),&refs));
+    assert(!refs.path[MUSE_CLIP_IDLE][0] && refs.path[MUSE_CLIP_WAKING][0]);
     const char *missing="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":42}}}}";
     assert(!avatar_clip_refs_parse(missing,strlen(missing),&refs));
     const char *file="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"workspace/idle.mp4\"}}}}}";

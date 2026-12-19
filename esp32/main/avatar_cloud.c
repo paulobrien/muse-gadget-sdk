@@ -104,8 +104,7 @@ static bool identity(avatar_clip_refs_t *refs) {
     uint8_t key[32];
     avatar_response_t *r=avatar_request_get(AVATAR_IDENTITY_PATH,NULL,8192,0,&ops);
     bool ok=r && avatar_clip_refs_parse((const char *)r->body,r->len,refs) &&
-        avatar_clip_source_key(&refs->identity,key) && !memcmp(source,key,32) &&
-        avatar_identity_url_ok(refs->path[MUSE_CLIP_IDLE],sizeof(refs->path[0]));
+        avatar_clip_source_key(&refs->identity,key) && !memcmp(source,key,32);
     avatar_request_release(r);
     return ok;
 }
@@ -126,7 +125,7 @@ static bool download(clip_t *clip,unsigned kind,unsigned expected) {
     avatar_clip_refs_t *refs=alloc(sizeof(*refs));
     char etag[96]={0},url[512];
     state="metadata";
-    bool ok=refs && identity(refs) && available(refs)==expected;
+    bool ok=refs && identity(refs) && (available(refs)&(1u<<kind)) && (expected&(1u<<kind));
     if(ok)strcpy(url,refs->path[kind]);
     for(unsigned i=0;ok;i++) {
         state="clip";
@@ -148,7 +147,7 @@ static bool download(clip_t *clip,unsigned kind,unsigned expected) {
         if(r->status==200 || r->len<BLOCK)break;
     }
     // Recheck the still revision after fetching all ranges.
-    ok=ok && clip->size>=12 && identity(refs) && available(refs)==expected && !stop(0);
+    ok=ok && clip->size>=12 && identity(refs) && (available(refs)&(1u<<kind)) && (expected&(1u<<kind)) && !stop(0);
     heap_caps_free(refs);
     return ok;
 }
@@ -234,7 +233,7 @@ done:
 }
 /* Upload only the missing variants. Each successful PUT is a restart point.
  * No raw clip or signed Muse URL is written to local flash. */
-static bool sync_pack(char *host,unsigned mask) {
+static bool sync_pack(char *host,unsigned mask,unsigned cached) {
     char *key=strchr(host,' ');
     *key++=0;
     char url[208],auth[72],hash[65];
@@ -256,7 +255,13 @@ static bool sync_pack(char *host,unsigned mask) {
             bool sent=download(clip,i,mask) && exchange_pack(url,auth,clip,mask,NULL)==204;
             for(unsigned j=0;j<PARTS;j++)avatar_request_release(clip->part[j]);
             heap_caps_free(clip);
-            if(!sent)goto done;
+            if(!sent) {
+                // One bad source must not block unrelated clips. Never replace
+                // a previously installed pose with a narrower set.
+                if(stop(0))goto done;
+                mask&=~(1u<<i);
+                if(!mask || (cached&~mask) || mask==cached)goto done;
+            }
         }
     }
 done:
@@ -298,10 +303,11 @@ void avatar_cloud_tick(void) {
     if(mask!=all)retry=esp_timer_get_time()+900000000LL;
     if(mask && (cached&mask)==mask) {state="current";return;}
     received=0;installed=0;http=0;
-    bool ok=(mask&1u) && sync_pack(config+65,mask);
+    // Keep already converted poses for this exact outfit during catalogue gaps.
+    bool ok=mask && sync_pack(config+65,mask|cached,cached);
     memset(config,0,sizeof(config));
     if(generation!=atomic_load(&changes))return;
-    if(ok) {state="installed";force=false;}
+    if(ok) {state="installed";force=false;delay=60;retry=esp_timer_get_time()+900000000LL;}
     else {
         state=stop(0)?"paused":"retry";
         retry=esp_timer_get_time()+(int64_t)delay*1000000;

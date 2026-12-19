@@ -74,6 +74,9 @@
 
 #include "muse_chat_priv.h"
 #include "muse_voice_call.h"
+#if CONFIG_MUSE_S3_CONVERSATION
+extern "C" bool muse_settings_greeting(void);
+#endif
 #include "muse_voice_call_core.h"
 #include "muse_voice_call_priv.h"
 
@@ -770,6 +773,9 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         return false;
     }
     if (acts & MUSE_VC_ACT_READY) {
+#if CONFIG_MUSE_S3_CONVERSATION
+        muse_call_trace(MUSE_TRACE_READY, now, 0);
+#endif
         ESP_LOGI(TAG, "call %s live after %d ms", s_call.call_id, (int)((now - s_call.start_us) / 1000));
         /* Admitting this call ended any earlier one of the account's on Muse's side. */
         if (s_cleanup.active && !s_cleanup_id) {
@@ -782,6 +788,9 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         emit(MUSE_VOICE_CALL_EV_READY, nullptr);
     }
     if (acts & MUSE_VC_ACT_ENDED) {
+#if CONFIG_MUSE_S3_CONVERSATION
+        muse_call_trace(MUSE_TRACE_DROP, now, s_dropped_audio);
+#endif
         s_stop_ended = false;
         s_stop_drain_until = 0;
         char why[EV_TEXT];
@@ -1154,6 +1163,9 @@ static void play(const muse_vc_event_t &ev, int64_t now)
         return;
     }
     if (audible) {
+#if CONFIG_MUSE_S3_CONVERSATION
+        muse_call_trace(MUSE_TRACE_PACKET,now,0);
+#endif
         if (!s_ptt) s_format = format;
         muse_vc_call_activity(&s_call, now);
     }
@@ -1273,6 +1285,13 @@ static void on_line(void *ctx, const char *line, size_t len)
     }
     take(muse_vc_call_event(&s_call, &ev, now));
     if (was_speaking && !s_call.speaking) {
+#if CONFIG_MUSE_S3_CONVERSATION
+        // Only count boundaries validated for the current utterance. A
+        // turn-start may be the first accepted endpoint on this transport.
+        if (!s_ptt && before && s_call.state==MUSE_VC_LIVE &&
+            (ev.kind==MUSE_VC_EV_SPEECH_STOPPED || ev.kind==MUSE_VC_EV_TURN_STARTED))
+            muse_call_trace(MUSE_TRACE_STOP,now,0);
+#endif
         s_barge_fenced = false;   /* the caller's speech over (its own item's stop or turn, never an older one's) */
     }
     /* The lifecycle validates first (a turn with a bad or conflicting
@@ -1463,7 +1482,11 @@ static bool begin_call(uint32_t gen)
     muse_vc_uuid(rnd, id);
     char admission[MUSE_VC_ADMISSION_MAX];
     const char *device = muse_voice_call_device_id();
-    if (!muse_vc_admission(id, device ? device : "", GREETING, SCREEN, admission, sizeof(admission)) ||
+    bool greet = GREETING;
+#if CONFIG_MUSE_S3_CONVERSATION
+    greet = greet && !s_ptt && muse_settings_greeting();
+#endif
+    if (!muse_vc_admission(id, device ? device : "", greet, SCREEN, admission, sizeof(admission)) ||
         strlcat(admission, MUSE_VC_CAPABILITY_OFFER, sizeof(admission)) >= sizeof(admission)) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "CALL FAILED");
         return true;

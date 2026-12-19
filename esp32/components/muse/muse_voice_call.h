@@ -65,6 +65,10 @@ typedef enum {
 bool muse_voice_call_ready(void);
 /* Starts a call (a new one each time); MUSE_VOICE_CALL_EV_ENDED always follows. */
 void muse_voice_call_start(void);
+#if CONFIG_MUSE_S3_CONVERSATION
+enum { MUSE_TRACE_READY, MUSE_TRACE_STOP, MUSE_TRACE_PACKET, MUSE_TRACE_DROP };
+void muse_call_trace(int event, int64_t now, int value);
+#endif
 /* Another account, server or VM (muse_account_forget(), any task): an end-call kept for the next connection belongs
  * to the last one and goes unsent; one re-saving the same settings changes nothing here. */
 void muse_voice_call_account_changed(void);

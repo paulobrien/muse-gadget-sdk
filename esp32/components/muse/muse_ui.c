@@ -1276,6 +1276,10 @@ static void on_interrupt_touch(lv_event_t *e)
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED) {
         s_interrupt_armed = can_interrupt_reply() && lv_indev_active();
+#if CONFIG_MUSE_S3_CONVERSATION
+        if(muse_voice_ptt_call() && lv_indev_active() && !s_dark && !muse_state_asleep() &&
+           s_face_active && !muse_menu_is_open()) s_interrupt_armed=true;
+#endif
         if (s_interrupt_armed) lv_indev_get_point(lv_indev_active(), &s_interrupt_start);
     } else if (code == LV_EVENT_PRESSING && s_interrupt_armed) {
         lv_point_t p;
@@ -1293,6 +1297,13 @@ static void on_canvas_clicked(lv_event_t *e)
 {
     (void)e;
 #if CONFIG_MUSE_TAP_TO_INTERRUPT
+#if CONFIG_MUSE_S3_CONVERSATION
+    if (muse_voice_ptt_call()) {
+        if (s_interrupt_armed && !s_volume_swipe.claimed && !s_dark && s_face_active && !muse_menu_is_open()) muse_voice_end_conversation();
+        s_interrupt_armed=false;
+        return;
+    }
+#endif
     bool armed = s_interrupt_armed;
     s_interrupt_armed = false;
     if (can_interrupt_reply()) {
@@ -3350,6 +3361,9 @@ static bool update_sleep(void)
         prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
     } else if (!asleep && s_dark) {
         s_dark = false;
+#if CONFIG_MUSE_S3_CONVERSATION
+        muse_avatar_motion_wake();
+#endif
         if (s_home) {
             muse_passcode_screen_on();   /* "After 5 min": locks here once they passed, before a frame shows */
         }
@@ -3924,8 +3938,14 @@ static void update_status(muse_mode_t mode, float now)
     if (can_interrupt_reply()) {
         name = s_interrupt_sent ? "Interrupting..." : "Tap to interrupt";
     } else {
-        s_interrupt_armed = s_interrupt_sent = false;
+#if CONFIG_MUSE_S3_CONVERSATION
+        if(!muse_voice_ptt_call())
+#endif
+            s_interrupt_armed = s_interrupt_sent = false;
     }
+#endif
+#if CONFIG_MUSE_S3_CONVERSATION
+    if (muse_voice_ptt_call()) name = mode == MUSE_MODE_LISTENING ? "Release to send" : "Tap face to end";
 #endif
     if (mode == MUSE_MODE_THINKING && muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING) {
         name = "Working";   /* sentence case, as MODE_NAMES */

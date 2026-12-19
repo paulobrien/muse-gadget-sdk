@@ -2043,6 +2043,15 @@ static void text_size_row(lv_obj_t *list)
     set_text(s_text_val, TEXT_SIZE_NAMES[muse_settings_text_size()]);
 }
 
+#if CONFIG_MUSE_S3_CONVERSATION
+static void on_conversation(lv_event_t *e) {
+    muse_settings_set_conversation(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+static void on_greeting(lv_event_t *e) {
+    muse_settings_set_greeting(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+#endif
+
 static void build_sound_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
@@ -2057,6 +2066,12 @@ static void build_sound_page(lv_obj_t *tile)
 #if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
     s_notes_sw = switch_row(list, "Voice notes", muse_settings_voice_notes(), on_notes_sw);
     note(list, "Off: hold yellow to talk live, release to listen; blue ends the call. On: hold yellow to send a voice note. Applies to the next call.");
+#endif
+#if CONFIG_MUSE_S3_CONVERSATION
+    switch_row(list, "Conversation", muse_settings_conversation(), on_conversation);
+    note(list, "Hold BOOT to talk, release to listen. Tap the avatar to end. Off keeps voice notes.");
+    switch_row(list, "Call greeting", muse_settings_greeting(), on_greeting);
+    note(list, "Tap BOOT for a hands-free call. Only hands-free calls can start with a greeting.");
 #endif
     if (muse_board->audio_init) {
         s_spk_sw = switch_row(list, "Speaker", muse_settings_speaker_on(), on_speaker_sw);

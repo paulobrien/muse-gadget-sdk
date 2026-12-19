@@ -50,7 +50,7 @@ bool muse_avatar_pack_parse(const uint8_t *data, size_t size, const uint8_t sour
         }
         if (off!=end) return false;
     }
-    if (off!=size || p.coverage!=u32(data+20) || !(p.coverage&1)) return false;
+    if (off!=size || p.coverage!=u32(data+20)) return false;
     *out=p; return true;
 }
 bool muse_avatar_pack_frame(const muse_avatar_pack_t *p,unsigned kind,uint32_t *cursor,const uint8_t **data,uint32_t *size) {

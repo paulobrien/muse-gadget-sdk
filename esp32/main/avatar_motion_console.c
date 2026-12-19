@@ -121,6 +121,9 @@ static void export_task(void *arg) {
 }
 bool avatar_motion_console(const char *line) {
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_S3_CONVERSATION
+    if(!strcmp(line,"voice.metrics")) { muse_voice_metrics(); return true; }
+#endif
     if(avatar_cloud_console(line))return true;
     const char rate[]="avatar.motion.call=";
     if(!strncmp(line,rate,sizeof(rate)-1)) {
