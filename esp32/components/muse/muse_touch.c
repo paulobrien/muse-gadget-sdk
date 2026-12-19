@@ -145,14 +145,12 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     uint32_t seq = muse_link_prompt_seq();   /* before the read: a touch-down after a read with no finger began after it */
     s_board_read(indev, data);
 #if CONFIG_MUSE_SCREEN_ROTATION
-    /* The BSP has already applied its panel-specific mirroring. LVGL
-     * supplies the last logical point on release, so only map presses. */
-    if (data->state == LV_INDEV_STATE_PRESSED) {
-        muse_xy_t p = muse_touch_position(data->point.x, data->point.y, muse_board->width,
-                                          muse_board->height, muse_display_turn());
-        data->point.x = p.x;
-        data->point.y = p.y;
-    }
+    /* esp_lvgl_adapter reports its last physical point even on release.
+     * Map both ends of the gesture after the BSP's panel-specific mirror. */
+    muse_xy_t p = muse_touch_position(data->point.x, data->point.y, muse_board->width,
+                                      muse_board->height, muse_display_turn());
+    data->point.x = p.x;
+    data->point.y = p.y;
 #endif
     int x = 0, y = 0;
     portENTER_CRITICAL(&s_press_mux);
