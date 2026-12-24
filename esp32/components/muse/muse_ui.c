@@ -832,6 +832,68 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
 /* Keep the native progress arc below Muse. Black video backgrounds include
  * a small amount of compression noise. The separate mic overlay is unchanged. */
 #define MUSE_RING_BEHIND 1
+static bool ring_background(const uint16_t *pixels, int x)
+{
+    return (pixels[x] & 0xf79eu) == 0;
+}
+
+/* Background pixels from `at` on, `step` apart, at most `count`. */
+static int ring_run(const uint16_t *pixels, int at, int step, int count)
+{
+    int n = 0;
+    while (n < count && ring_background(pixels, at + n * step)) ++n;
+    return n;
+}
+
+/* avatar_clips.py pads a clip that isn't square with black bars on two
+ * opposite edges `a` and `b`, so the frame's corners are those bars. Walk
+ * from each corner along the side to the picture: its corner there is dark
+ * when the black reaches the far edge, or runs over a 16 px macroblock (as
+ * far as the codec's noise in a bar reaches) past the shortest walk.
+ * Returns the dark corners, or -1 when either edge isn't black end to end. */
+static int ring_letterbox(const uint16_t *pixels, int a, int b, int along, int length, int across, int depth)
+{
+    if (ring_run(pixels, a, along, length) < length || ring_run(pixels, b, along, length) < length) return -1;
+    int end = along * (length - 1), dark = 0;
+    int run[4] = {ring_run(pixels, a, across, depth), ring_run(pixels, a + end, across, depth),
+                  ring_run(pixels, b, -across, depth), ring_run(pixels, b + end, -across, depth)};
+    int shortest = LV_MIN(LV_MIN(run[0], run[1]), LV_MIN(run[2], run[3]));
+    for (int i = 0; i < 4; ++i) dark += run[i] == depth || run[i] > shortest + 16;
+    return dark;
+}
+
+/* Keep the original stacking for opaque images with a coloured backdrop.
+ * A waving hand may occupy one of the four corners. */
+static bool ring_behind_avatar(const muse_avatar_image_t *image)
+{
+    if (muse_avatar_image_alpha(image)) return true;
+    const muse_avatar_pixels_t *src = &image->data;
+    if (!src->pixels || !src->width || !src->height) return false;
+    int last = src->width - 1, bottom = src->width * (src->height - 1);
+    int dark = ring_letterbox(src->pixels, 0, bottom, 1, src->width, src->width, src->height);
+    if (dark < 0) dark = ring_letterbox(src->pixels, 0, last, src->width, src->height, 1, src->width);
+    /* A bust on a dark backdrop clear of the sides has black side columns
+     * too, so a letterboxed picture needs three coloured corners. */
+    if (dark >= 0) return dark >= 2;
+    return ring_background(src->pixels, 0) + ring_background(src->pixels, last) +
+           ring_background(src->pixels, bottom) + ring_background(src->pixels, bottom + last) >= 3;
+}
+
+/* Keep captions and controls above both. Restore the original position
+ * below the face background when leaving a bright opaque clip. */
+static void ring_stack(bool behind)
+{
+    static int previous = -1;
+    if (!s_ring || !s_canvas) return;
+    if (!behind && previous < 0) {
+        previous = lv_obj_get_index(s_ring);
+        lv_obj_move_to_index(s_ring, lv_obj_get_index(s_canvas));
+    } else if (behind && previous >= 0) {
+        lv_obj_move_to_index(s_ring, previous);
+        previous = -1;
+    }
+}
+
 #define MUSE_STRIP_FORMAT LV_COLOR_FORMAT_RGB565A8
 #define STRIP_ROWS 10   /* A8 plus RGB fits the original 16-row RGB allocation. */
 #else
@@ -3097,6 +3159,10 @@ static void build_volume_hint(void)
     lv_obj_add_flag(s_volume_hint, LV_OBJ_FLAG_HIDDEN);
 }
 
+#if MUSE_PHONE_PORTAL
+static void on_settings_prompt_frame(lv_event_t *e);
+#endif
+
 static void build_overlays(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -3302,6 +3368,11 @@ static void build_overlays(void)
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+#if MUSE_PHONE_PORTAL
+    lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_RENDER_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_REFR_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+#endif
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_ui_init();   /* Live call subtitles: their band, below the ring */
 #endif
@@ -4262,6 +4333,77 @@ bool muse_ui_card_shown(void)
     return atomic_load(&s_card_shown);
 }
 
+#if MUSE_PHONE_PORTAL
+bool muse_ui_touch_confirms(uint32_t *up_seq)
+{
+    /* As on_pair_ok's touch-down: a finger's counts from where it was last read lifted, a bench press (only where
+     * injected touches confirm) from the showing now once the touch has been read under it. */
+    *up_seq = touch_real() ? muse_input_touch_press_seq() : muse_input_touch_now();
+    return touch_confirms();
+}
+
+bool muse_ui_settings_prompt_covered(void)
+{
+    /* As the setup prompt's (update_chrome): the screen dark, the video view, a subtitle band, or a card over it. */
+    bool covered = muse_state_asleep() || atomic_load(&s_card_shown);
+#if CONFIG_MUSE_VIDEO
+    covered |= muse_video_is_open();
+#endif
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    covered |= muse_subs_band_drawn();
+#endif
+    return covered;
+}
+
+/* A Settings page's prompt (muse_ui_settings_prompt_ask): the setup prompt's frame rule (on_prompt_frame), on a frame
+ * of the whole screen, kept apart here after the last assert so builds without it compile this file as before. */
+static prompt_frame_t s_settings_frame;
+static uint32_t s_settings_faults, s_settings_scans;
+static void (*s_settings_shown)(uint32_t seq);
+
+void muse_ui_settings_prompt_ask(void (*shown)(uint32_t seq))
+{
+    s_settings_shown = shown;
+    s_settings_frame = shown ? PROMPT_FRAME_ASKED : PROMPT_FRAME_NONE;
+    s_settings_faults = muse_display_faults();
+    if (shown) {
+        lv_obj_invalidate(lv_screen_active());   /* a frame with the prompt in it */
+    }
+}
+
+static void on_settings_prompt_frame(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_RENDER_READY && s_settings_frame == PROMPT_FRAME_ASKED) {
+        s_settings_frame = PROMPT_FRAME_SENT;
+        (void)muse_display_scans(&s_settings_scans);
+    } else if (code == LV_EVENT_REFR_READY && s_settings_frame == PROMPT_FRAME_SENT) {
+        s_settings_frame = PROMPT_FRAME_SENDING_NEXT;
+        lv_obj_invalidate(lv_screen_active());   /* the next refresh, which draws only once the panel has the last */
+    } else if (code == LV_EVENT_FLUSH_WAIT_FINISH && s_settings_frame == PROMPT_FRAME_SENDING_NEXT) {
+        s_settings_frame = PROMPT_FRAME_ON_PANEL;
+    } else if (code == LV_EVENT_REFR_READY && s_settings_frame == PROMPT_FRAME_ON_PANEL) {
+        if (muse_display_faults() != s_settings_faults) {
+            muse_ui_settings_prompt_ask(s_settings_shown);   /* a transfer was given up: maybe not on the panel */
+            return;
+        }
+        uint32_t scans;
+        if (muse_display_scans(&scans) && scans - s_settings_scans < 2) {
+            lv_obj_invalidate(lv_screen_active());   /* a scanned frame buffer: not yet a whole scan since */
+            return;
+        }
+        void (*shown)(uint32_t) = s_settings_shown;
+        s_settings_frame = PROMPT_FRAME_NONE;
+        s_settings_shown = NULL;
+        if (shown && !muse_ui_settings_prompt_covered()) {
+            /* On the panel: a showing counted with the setup prompt's, the keys and the touch read under it (that
+             * prompt, if one waits under a card, keeps its own arming). */
+            shown(muse_link_showing_add());
+        }
+    }
+}
+#endif
+
 #if LV_USE_SNAPSHOT
 static volatile int s_bench_page = -1;
 void muse_ui_bench_page(bool settings)
@@ -4525,6 +4667,10 @@ static void frame_tick_body(void)
     s_level += (level - s_level) * (level > s_level ? 0.6f : 0.2f);
 
     if (face_bg_up()) {
+#if MUSE_RING_BEHIND
+        ring_stack(true);
+        s_avatar_visible = false;
+#endif
         /* The avatar face: no Pixel Muse to draw, so the turn shows
          * on the turn dot (s_avatar_up stays false). */
         update_status(mode, now);
@@ -4562,6 +4708,9 @@ static void frame_tick_body(void)
                 s_pixel_pose=p;s_pixel_geometry=g;s_pixel_revision=pixel->revision;
                 lv_obj_invalidate(s_canvas);
             }
+#if MUSE_RING_BEHIND
+            if (!s_pixel_visible) ring_stack(true);
+#endif
             s_pixel_visible=true;pixel_drawn=true;render_builtin=false;
         }
         muse_pixel_avatar_release(pixel);
@@ -4607,6 +4756,9 @@ static void frame_tick_body(void)
             s_canvas_px*transform.zoom_x/1000!=s_canvas_px*s_avatar_transform.zoom_x/1000 ||
             s_canvas_px*transform.zoom_y/1000!=s_canvas_px*s_avatar_transform.zoom_y/1000 ||
             transform.offset_y!=s_avatar_transform.offset_y || transform.filter!=s_avatar_transform.filter) {
+#if MUSE_RING_BEHIND
+            ring_stack(ring_behind_avatar(personal));
+#endif
             s_avatar_transform=transform;
             s_avatar_revision = personal->revision;
             lv_obj_invalidate(s_canvas);
@@ -4622,6 +4774,9 @@ static void frame_tick_body(void)
 #endif
 #if CONFIG_MUSE_PIXEL_AVATAR
     }
+#endif
+#if MUSE_RING_BEHIND
+    if (!s_avatar_visible) ring_stack(true);
 #endif
     if (render_builtin && (!muse_board->epaper || mode != s_last_epaper_pose)) {
         muse_pixel_render(&pose);

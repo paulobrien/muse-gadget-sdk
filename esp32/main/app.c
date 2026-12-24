@@ -5834,13 +5834,17 @@ void app_portal_leave_wifi(void) {
     leave_wifi_locked();
 }
 
-muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password) {
+muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password, int timeout_ms) {
     bool known;
     wifi_known_auth_t saved;
     if (!wifi_known_lookup(ssid, &known, &saved)) return PORTAL_STORAGE;
     wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid, *password != 0);
-    // Do not let an open AP replace a saved password-protected network.
-    if (!*password && known && (saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE))
+    // As the keyboard's entry (app_wifi_set_credentials): no password never
+    // replaces a saved password-protected network, and leaves one saved with a
+    // kind this build can't name (never joined) as it is, neither open nor a
+    // guessed kind. A password given saves it anew.
+    if (!*password && known &&
+        (saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE || saved == WIFI_KNOWN_AUTH_UNKNOWN))
         return PORTAL_FAILED;
     wifi_known_auth_t auth = *password
         ? (saved == WIFI_KNOWN_AUTH_SAE || heard == WIFI_KNOWN_AUTH_SAE ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
@@ -5848,7 +5852,7 @@ muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password) 
     if (muse_portal_cancelled()) return PORTAL_CANCELLED;
     // Verify association and DHCP before changing NVS. The setup gate keeps
     // normal joins, reset and BLE provisioning out until the trial finishes.
-    if (!wifi_mgr_connect(ssid, password, auth, 15000)) {
+    if (!wifi_mgr_connect(ssid, password, auth, timeout_ms)) {
         wifi_mgr_disconnect();
         return PORTAL_FAILED;
     }

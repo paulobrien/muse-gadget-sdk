@@ -55,6 +55,7 @@ static uint8_t s_source[32],s_binding[32];
 static bool s_bound;
 static unsigned s_epoch=1;
 static frame_t *s_frame;
+static atomic_uint s_yields;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_int s_want=-1;
 static atomic_int s_finished=-1;
@@ -277,6 +278,22 @@ static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned e
     f->view=(muse_avatar_image_t){.data={pixels,w,h},.revision=++s_revision,.release=release_frame};
     f->refs=1;f->clip=clip;f->epoch=epoch;return f;
 }
+bool muse_avatar_motion_yield(bool yield) {
+    /* Counted: the identity probe and the sync worker can overlap, and one
+     * finishing must not restart playback under the other. */
+    if(!yield) {
+        unsigned held=atomic_load(&s_yields);
+        while(held && !atomic_compare_exchange_weak(&s_yields,&held,held-1)) {}
+        return true;
+    }
+    atomic_fetch_add(&s_yields,1);
+    /* The worker checks between pictures and in its pauses; a decode in
+     * flight finishes first. Bounded: sync proceeds either way. */
+    for(int i=0;i<300 && atomic_load(&s_running);i++) vTaskDelay(pdMS_TO_TICKS(10));
+    return !atomic_load(&s_running);
+}
+bool muse_avatar_motion_playing(void) { return atomic_load(&s_running); }
+
 static void run(void *arg) {
     (void)arg;
     uint8_t source[32],binding[32];unsigned epoch=0;
@@ -287,6 +304,7 @@ static void run(void *arg) {
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
         if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
+        if(atomic_load(&s_yields)) { epoch=wanted_epoch; idle_stop=true; break; }
         if(wanted_epoch!=epoch) {
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
             heap_caps_free(scratch);scratch=NULL;
@@ -384,7 +402,7 @@ static void run(void *arg) {
         /* Keep the source timeline. The next iteration can decode an overdue
          * reference without converting it, rather than stretching the clip. */
         if(!fps && esp_timer_get_time()>due)atomic_fetch_add(&s_late,1);
-        while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip)
+        while(!atomic_load(&s_yields) && esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip)
             vTaskDelay(pdMS_TO_TICKS(2));
         if(current(epoch) && atomic_load(&s_want)==clip) {
             publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();
@@ -455,7 +473,7 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
     if((voice_phase(pose->mode) && !voice_rate(pose->mode)) ||
        pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
-    if(bound && !atomic_load(&s_failed) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
+    if(bound && !atomic_load(&s_failed) && !atomic_load(&s_yields) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
 #if CONFIG_MUSE_ENHANCED_UI
         /* Avoid repeatedly creating a task and reading flash during a
          * transfer when the decoder cannot start yet. */
@@ -466,13 +484,16 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
         }
 #endif
         bool expected=false;
-        if(atomic_compare_exchange_strong(&s_running,&expected,true) &&
+        if(atomic_compare_exchange_strong(&s_running,&expected,true)) {
+            /* Close the race with a refresh that acquired its hold after the UI check. */
+            if(atomic_load(&s_yields)) {atomic_store(&s_running,false);return;}
             /* Match the SDK video decoder: core 0 leaves the UI/audio core
              * free, rather than letting first FPU use pin this task to it,
              * and the decoder works in this stack, so main SRAM, never LP RAM
              * (muse_mem.h). */
-            xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",MOTION_STACK_BYTES,NULL,1,NULL,0,MUSE_SIMD_CAPS)!=pdPASS)
-            atomic_store(&s_running,false);
+            if(xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",MOTION_STACK_BYTES,NULL,1,NULL,0,MUSE_SIMD_CAPS)!=pdPASS)
+                atomic_store(&s_running,false);
+        }
     }
 }
 void muse_avatar_motion_status(void) {

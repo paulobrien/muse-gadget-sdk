@@ -227,7 +227,9 @@ int main(int argc,char **argv) {
     } else if(scenario==2) {
         tap(); ticks(4); tap(); ticks(DOUBLE_TICKS); assert(toggled==1 && ble && !slept);
     } else if(scenario==3) {
+        int before=pokes;
         aux_button(true,true);
+        assert(pokes==before+1);  /* restart the idle timer before a power-off hold */
         for(int i=0;i<LONG_TICKS;i++) aux_button(true,false);
         assert(powered_off==1 && shutdown==1 && !slept);
     } else if(scenario==4) {

@@ -416,7 +416,7 @@ static bool matte_image(image_t *image) {
     return true;
 }
 #endif
-static bool busy(void) {
+static bool busy_with_reserve(size_t reserve) {
     muse_mode_t mode = muse_state_mode(NULL);
 #if CONFIG_MUSE_VIDEO
     if (muse_video_is_open()) return true;
@@ -426,8 +426,34 @@ static bool busy(void) {
 #endif
     return muse_voice_in_call() || mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING ||
            mode == MUSE_MODE_THINKING || image_fetch_busy() ||
-           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 48 * 1024 ||
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < reserve ||
            !noise_tx_has_dma_headroom(NULL) || !noise_tx_has_contiguous_dma_headroom();
+}
+static bool busy(void) { return busy_with_reserve(48 * 1024); }
+
+static void end_refresh(void) {
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+    muse_avatar_motion_yield(false);
+#endif
+}
+
+/* A playing clip can itself hold the SRAM a due refresh needs. Pause only
+ * after checking voice, display and DMA activity. Retain its frame so the
+ * screen stays populated, and leave an interval between failed attempts. */
+static bool begin_refresh(int64_t *next) {
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+    if (busy_with_reserve(0)) return false;
+    if (busy() && !muse_avatar_motion_playing()) return false;
+    if (!muse_avatar_motion_yield(true) || busy() || muse_state_asleep()) {
+        end_refresh();
+        *next = esp_timer_get_time() + 30000000;
+        return false;
+    }
+    return true;
+#else
+    (void)next;
+    return !busy();
+#endif
 }
 static bool cancelled(unsigned generation) {
     return generation != atomic_load(&s_generation) || atomic_load(&s_source) != MUSE_AVATAR_PERSONAL;
@@ -953,12 +979,13 @@ static void worker_task(void *arg) {
         if (online && !connected) { next = 0; atomic_fetch_or(&s_jobs, JOB_BINDING); }
         connected = online;
         if (!s_have_binding) atomic_store(&s_status, "Waiting for Muse");
-        if (s_have_binding && online && !muse_state_asleep() && !busy() &&
-            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH))) {
+        if (s_have_binding && online && !muse_state_asleep() &&
+            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH)) && begin_refresh(&next)) {
             atomic_store(&s_status, "Updating");
             bool pending = false;
             unsigned retry_after = 0;
             bool ok = sync_once(generation, &pending, &retry_after);
+            end_refresh();
             unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);
             if (ok) {
                 loaded = true; atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000;

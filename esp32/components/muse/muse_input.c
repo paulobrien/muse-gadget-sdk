@@ -666,6 +666,8 @@ static void aux_button(bool pressed, bool edge)
         set_asleep(true, muse_board->aux_button);
     }
     if (edge && pressed) {
+        /* Keep normal polling through a power-off hold near the idle deadline. */
+        muse_state_poke();
         held = 0;
         hinted = false;
         swallow = muse_state_asleep();
