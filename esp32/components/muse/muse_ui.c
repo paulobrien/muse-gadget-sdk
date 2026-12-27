@@ -110,6 +110,7 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_voice.h"
 #if CONFIG_MUSE_SCREEN_ROTATION
 #include "muse_rotation.h"
+#include "muse_wifi_portal.h"
 #include "muse_motion.h"
 #endif
 #if CONFIG_MUSE_TAP_TO_INTERRUPT
@@ -149,6 +150,7 @@ static const char *TAG = "muse_ui";
 #define ANSWER_MS 300           /* Muse making room for a reply, and back */
 #define SPEAKER_PX 64
 #define SPEAKER_GROW_PX 8       /* how much the speaker button swells while held */
+#define SPEAKER_TOUCH_PX 12     /* fingertip margin beyond the circle */
 #define SPEAKER_HOLD_MS 400     /* LVGL's long press */
 #define VOLUME_HINT_HOLD_MS 450
 #define VOLUME_HINT_FADE_MS 250
@@ -804,6 +806,11 @@ static int s_answer = -1;       /* the layout showing, or -1 */
 static int s_page_for = -1;     /* the layout the reply's page is sized for */
 static int s_read_size = -1;    /* the Text size the read layout is built for */
 static int s_read_top, s_ring_in;   /* where a read page may start, and the ring's inner edge */
+static int s_read_art;          /* bottom of the small picture above a read page */
+#if CONFIG_MUSE_SCREEN_ROTATION
+static int s_spk_x, s_spk_y;   /* upright position before checking hint clearance */
+static void orient_controls(void);
+#endif
 static int s_big_y;             /* Muse's centre at full size */
 static int s_muse_y;            /* and now */
 static bool s_muse_up;          /* long layout: up out of the reply's way */
@@ -1622,7 +1629,7 @@ static void build_speaker(lv_obj_t *face, int x, int y)
     lv_obj_set_style_radius(s_speaker, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(s_speaker, LV_OPA_COVER, 0);
     lv_obj_remove_flag(s_speaker, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_ext_click_area(s_speaker, 12);   /* a fingertip is bigger than the circle */
+    lv_obj_set_ext_click_area(s_speaker, SPEAKER_TOUCH_PX);   /* a fingertip is bigger than the circle */
     static const lv_event_code_t EVENTS[] = { LV_EVENT_PRESSED, LV_EVENT_LONG_PRESSED, LV_EVENT_SHORT_CLICKED,
                                               LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST };
     for (size_t i = 0; i < sizeof(EVENTS) / sizeof(EVENTS[0]); i++) {
@@ -1789,6 +1796,16 @@ static void set_reply_box(answer_layout_t *l, int cols, int lines, int top, int 
     l->top = top;
 }
 
+/* o's box as it is with its tile showing, as the layouts' areas are: also while the tileview shows another page. */
+static lv_area_t tile_coords(lv_obj_t *o)
+{
+    lv_area_t a, tile;
+    lv_obj_get_coords(o, &a);
+    lv_obj_get_coords(lv_obj_get_parent(o), &tile);
+    lv_area_move(&a, -tile.x1, -tile.y1);
+    return a;
+}
+
 /* The hint icons a layout's reply would cover go while it's up. */
 static void add_hides(answer_layout_t *l, int n)
 {
@@ -1801,12 +1818,27 @@ static void add_hides(answer_layout_t *l, int n)
         if (!hints[i]) {
             continue;   /* no aux icon on this board */
         }
-        lv_area_t a;
-        lv_obj_get_coords(hints[i], &a);
+        lv_area_t a = tile_coords(hints[i]);
         if (a.x1 <= box.x2 && a.x2 >= box.x1 && a.y1 <= box.y2 && a.y2 >= box.y1) {
             l->hides[n++] = hints[i];
         }
     }
+}
+
+static void hide_hints_under_replies(void)
+{
+    s_answers[ANSWER_READ].hides[2] = s_answers[ANSWER_READ].hides[3] = NULL;
+    memset(s_answers[ANSWER_HEARD].hides, 0, sizeof(s_answers[ANSWER_HEARD].hides));
+    add_hides(&s_answers[ANSWER_READ], 2);
+    add_hides(&s_answers[ANSWER_HEARD], 0);
+}
+
+/* Where a read page may start: under Muse's small picture and the speaker, swollen, centred spk_y from the
+ * screen's centre. */
+static int read_top_under(int spk_y)
+{
+    int spk_bottom = spk_y + (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
+    return (s_read_art > spk_bottom ? s_read_art : spk_bottom) + 8;
 }
 
 /* Montserrat `base` for a reply page, falling back to what draws the letters
@@ -1938,8 +1970,8 @@ static void build_answer(lv_obj_t *face, int ring_in)
     l->px = MUSE_PX_W * MINI_CELL_PX;
     l->y = status_bottom + 2 + l->px / 2;   /* its sparkles clear of the status line */
     l->align = LV_TEXT_ALIGN_CENTER;
-    art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * MINI_CELL_PX;
-    s_read_top = (art_bottom > spk_y + spk_r ? art_bottom : spk_y + spk_r) + 8;
+    s_read_art = l->y + l->px / 2 - ART_BLANK_ROWS * MINI_CELL_PX;
+    s_read_top = read_top_under(spk_y);
     layout_read(muse_settings_text_size());
     ESP_LOGI(TAG, "reply pages: %d x %d heard", s_answers[ANSWER_HEARD].cols, s_answers[ANSWER_HEARD].lines);
 
@@ -1971,8 +2003,12 @@ static void build_answer(lv_obj_t *face, int ring_in)
         s_answers[ANSWER_READ].hides[0] = s_state_lbl;
         s_answers[ANSWER_READ].hides[1] = s_name_lbl;   /* the reply takes the top too */
     }
-    add_hides(&s_answers[ANSWER_READ], 2);
-    add_hides(&s_answers[ANSWER_HEARD], 0);
+#if CONFIG_MUSE_SCREEN_ROTATION
+    s_spk_x = spk_x;
+    s_spk_y = spk_y;
+    orient_controls();   /* check the upright layout too, before the first turn */
+#endif
+    hide_hints_under_replies();
 }
 
 /*
@@ -4818,31 +4854,128 @@ static void orient_hint(lv_obj_t *icon, const muse_button_hint_t *hint, unsigned
     }
 }
 
+#define RIM_CLEAR 4   /* pixels between a hint and a control or caption */
+static bool areas_near(const lv_area_t *a, const lv_area_t *b, int gap)
+{
+    return a->x1 <= a->x2 && b->x1 <= b->x2 && a->x1 <= b->x2 + gap && b->x1 <= a->x2 + gap &&
+           a->y1 <= b->y2 + gap && b->y1 <= a->y2 + gap;
+}
+
+/* Leave a gap between the centred caption and any hint on its rows. */
+static int hint_line_w(int w, int y1, int y2)
+{
+    lv_obj_t *const hints[] = { s_mic_icon, s_aux_icon };
+    for (size_t i = 0; i < 2; i++) {
+        if (!hints[i]) {
+            continue;
+        }
+        lv_area_t a = tile_coords(hints[i]);
+        if (a.y1 > y2 || a.y2 < y1) {
+            continue;
+        }
+        int half = a.x1 >= s_w / 2 ? a.x1 - RIM_CLEAR - s_w / 2 : s_w / 2 - 1 - RIM_CLEAR - a.x2;
+        w = 2 * half < w ? 2 * half : w;
+    }
+    return w > 0 ? w : 0;
+}
+
+/* The speaker centred at (x, y) from the screen's centre keeps the reach of a touch on it (build_speaker) RIM_CLEAR
+ * px from both button hints. */
+static bool speaker_clear(int x, int y)
+{
+    const int r = SPEAKER_PX / 2 + SPEAKER_TOUCH_PX;
+    const lv_area_t reach = { s_w / 2 + x - r, s_h / 2 + y - r, s_w / 2 + x + r - 1, s_h / 2 + y + r - 1 };
+    lv_obj_t *const hints[] = { s_mic_icon, s_aux_icon };
+    for (size_t i = 0; i < 2; i++) {
+        if (hints[i]) {
+            lv_area_t a = tile_coords(hints[i]);
+            if (areas_near(&a, &reach, RIM_CLEAR)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* Keep the volume button and the battery symmetric. When the hints are on
+ * one side, move the pair slightly inwards. With both hints across the top
+ * of a round display, follow the ring down until both controls clear them. */
+static bool controls_clear(int x, int y)
+{
+#if CONFIG_MUSE_ENHANCED_UI
+    if (!speaker_clear(-x, y)) return false;
+#endif
+    return speaker_clear(x, y);
+}
+
+static void orient_controls(void)
+{
+    if (s_speaker) {
+        const int r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
+        int x = s_spk_x, y = s_spk_y;
+        if (muse_board->round && muse_display_turn() == 1) {   /* right edge now across the top */
+            const int d = s_ring_in - r - 4;
+            while (y < 0 && !controls_clear(x, y)) {
+                y += 4;
+                x = -(int)sqrtf((float)(d * d - y * y));
+            }
+        } else {
+            while (x < -r - SPEAKER_TOUCH_PX && !controls_clear(x, y)) x++;
+        }
+        lv_obj_align(s_speaker, LV_ALIGN_CENTER, x, y);
+#if CONFIG_MUSE_ENHANCED_UI
+        if (s_charge_icon) lv_obj_align(lv_obj_get_parent(s_charge_icon), LV_ALIGN_CENTER, -x, y);
+        s_name_space = 2 * (-x - r - RIM_CLEAR);
+#endif
+        int top = read_top_under(y);
+        if (top != s_read_top) {
+            s_read_top = top;
+            layout_read(s_read_size);
+            if (s_page_for == ANSWER_READ) s_page_for = -1;   /* wrap again for the new height */
+        }
+    }
+    if (s_caption_lbl && !s_small && !s_home) {
+        /* The caption's two lines (build_face) clear of a hint turned onto its rows. */
+        lv_area_t c = tile_coords(s_caption_lbl);
+        lv_obj_set_width(s_caption_lbl, hint_line_w(CAPTION_W, c.y1, c.y2));
+    }
+}
+
+/* The picture holds still: the screen dark, a reply up or Muse busy, a call (a realtime voice call or a Live call),
+ * a finger down, and anything showing or about to show that takes a tap or a code: the pairing confirm, the update
+ * prompt, a card (s_pair) or the passcode keypad (sync_card's), and Wi-Fi setup from a phone. Their presses count
+ * on the frame on the panel; a turn would move every control under a finger already on its way. */
+static bool orient_held(void)
+{
+    bool held = s_dark || muse_state_asleep() || s_answer >= 0 || muse_voice_in_call() ||
+                muse_state_mode(NULL) != MUSE_MODE_IDLE ||
+                (s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED) || s_volume_swiping ||
+                s_touch_talk_down || muse_link_state() == MUSE_LINK_CONFIRM ||
+                (s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) || muse_passcode_ui_covering();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    held = held || muse_local_press_prompting();   /* an update asks: its card comes next */
+#endif
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    held = held || muse_call_active();
+#endif
+#if MUSE_PHONE_PORTAL
+    held = held || muse_portal_active();
+#endif
+    return held;
+}
+
 static void orient_screen(void)
 {
     int next = muse_target_turn(muse_motion_edge(), muse_settings_upright(),
                                 muse_settings_rotation(), muse_board->round);
-    if (next < 0 || (unsigned)next == muse_display_turn() || s_dark || muse_state_asleep() ||
-        s_answer >= 0 || muse_voice_in_call() || muse_state_mode(NULL) != MUSE_MODE_IDLE ||
-        (s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED) ||
-        s_volume_swiping || s_touch_talk_down || muse_link_state() == MUSE_LINK_CONFIRM) return;
+    if (next < 0 || (unsigned)next == muse_display_turn() || orient_held()) return;
     muse_display_set_turn(next);
     orient_hint(s_mic_icon, &muse_board->talk_hint, next);
     orient_hint(s_aux_icon, &muse_board->aux_hint, next);
-    if (muse_board->round && s_speaker && s_charge_icon) {
-        /* At a quarter turn both hints occupy the same row near the top
-         * or bottom. Keep the controls inside the rim, clear of that row. */
-        int r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
-        muse_control_pos_t p = muse_speaker_position(s_w, s_h, true, s_ring_in, r, true);
-        if (next & 1) p = (muse_control_pos_t){ -170, -64 };
-        lv_obj_align(s_speaker, LV_ALIGN_CENTER, p.x, p.y);
-        lv_obj_align(lv_obj_get_parent(s_charge_icon), LV_ALIGN_CENTER, -p.x, p.y);
-    }
     lv_obj_update_layout(lv_screen_active());
-    for (int i = 2; i < 4; i++) s_answers[ANSWER_READ].hides[i] = NULL;
-    memset(s_answers[ANSWER_HEARD].hides, 0, sizeof(s_answers[ANSWER_HEARD].hides));
-    add_hides(&s_answers[ANSWER_READ], 2);
-    add_hides(&s_answers[ANSWER_HEARD], 0);
+    orient_controls();
+    lv_obj_update_layout(lv_screen_active());
+    hide_hints_under_replies();
     lv_obj_invalidate(lv_screen_active());
     lv_obj_invalidate(lv_layer_top());
 }

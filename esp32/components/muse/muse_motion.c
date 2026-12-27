@@ -38,6 +38,7 @@ static atomic_uint s_detection_ms;
 static muse_tilt_t s_tilt = { .edge = -1 };
 static atomic_int s_edge = -1;
 static atomic_uint s_turn;
+static bool s_gestures_asked, s_auto_asked;   /* each switch as last seen, for the retry after a fault */
 int muse_motion_edge(void) { return atomic_load(&s_edge); }
 unsigned muse_display_turn(void) { return atomic_load(&s_turn); }
 void muse_display_set_turn(unsigned turn) { atomic_store(&s_turn, turn); }
@@ -84,11 +85,17 @@ bool muse_motion_tick(uint32_t now)
         if (s_core.have_reference) s_core.rebase = true;
     }
     s_was_asleep = asleep;
-    bool wanted = muse_settings_lift_wake() || muse_settings_face_down_quiet();
+    bool gestures = muse_settings_lift_wake() || muse_settings_face_down_quiet(), wanted = gestures, retry = false;
 #if CONFIG_MUSE_SCREEN_ROTATION
-    wanted |= !asleep && muse_settings_rotation() == MUSE_ROTATE_AUTO;
+    /* Auto keeps the sensor on while awake beside the gestures. After a fault, a switch turned back on retries it
+     * as without Auto: both gestures off then one on, or Orientation off Auto and back. */
+    bool turning = muse_settings_rotation() == MUSE_ROTATE_AUTO;
+    retry = s_requested && !muse_motion_active() && ((gestures && !s_gestures_asked) || (turning && !s_auto_asked));
+    s_gestures_asked = gestures;
+    s_auto_asked = turning;
+    wanted |= !asleep && turning;
 #endif
-    if (wanted != s_requested) {
+    if (wanted != s_requested || retry) {
         s_requested = wanted;
         clear_state();
         s_polled = false;
