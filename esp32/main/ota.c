@@ -233,6 +233,9 @@ bool ota_installed_by_vibe_mode(void) {
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "muse_image_id.h"
+#if CONFIG_MUSE_COMMUNITY_OTA
+#include "community_ota.h"
+#endif
 #include "bootloader_common.h"
 
 // A server that stops sending, or trickles, doesn't hold the update slot (and
@@ -470,6 +473,9 @@ static esp_err_t open_following_redirects(ota_ctx_t *ctx, esp_http_client_handle
         bool redirect = *status == 301 || *status == 302 || *status == 303
                      || *status == 307 || *status == 308;
         if (!redirect || hops == OTA_MAX_REDIRECTS) return ESP_OK;
+#if CONFIG_MUSE_COMMUNITY_OTA
+        return ESP_FAIL;  // release files must come straight from the pinned origin
+#endif
         if (!ctx->location_seen) {
             esp_http_client_close(client);
             ctx->stop = OTA_STOP_NO_LOCATION;
@@ -684,6 +690,14 @@ static void ota_task(void *arg) {
     // whole image (chip, revision, SHA-256, and the signature when signing is
     // enabled) before it can boot.
     target = esp_ota_get_next_update_partition(NULL);
+#if CONFIG_MUSE_COMMUNITY_OTA
+    size_t written = 0;
+    if (!community_header(raw_version, (const uint8_t *)buf)) {
+        result = OTA_RESULT_REFUSED;
+        snprintf(msg, sizeof(msg), "release header or device state changed");
+        goto done;
+    }
+#endif
     err = target ? esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &update) : ESP_FAIL;
     if (err != ESP_OK) {
         snprintf(msg, sizeof(msg), "could not start writing: %s", esp_err_to_name(err));
@@ -691,6 +705,13 @@ static void ota_task(void *arg) {
     }
     writing = true;
     for (int n = head; n > 0; n = read_body(ctx, client, buf, OTA_CHUNK_BYTES)) {
+#if CONFIG_MUSE_COMMUNITY_OTA
+        if (!community_progress(written, (size_t)n)) {
+            snprintf(msg, sizeof(msg), "release exceeds signed size");
+            goto done;
+        }
+        written += n;
+#endif
         err = esp_ota_write(update, buf, (size_t)n);
         if (err != ESP_OK) {
             snprintf(msg, sizeof(msg), "write failed: %s", esp_err_to_name(err));
@@ -703,6 +724,12 @@ static void ota_task(void *arg) {
         goto done;
     }
 
+#if CONFIG_MUSE_COMMUNITY_OTA
+    if (!community_verified(target, written, buf, OTA_CHUNK_BYTES)) {
+        snprintf(msg, sizeof(msg), "release verification or power check failed");
+        goto done;
+    }
+#endif
     // The next boot holds this image to the health check (app.c), so record it
     // before the boot partition is switched.
     char record[OTA_VERIFY_LEN + 1];
@@ -762,6 +789,13 @@ static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
 }
 
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
+#if CONFIG_MUSE_COMMUNITY_OTA
+    if (force || !community_requested(url)) {
+        ota_event_t event = { .result = OTA_RESULT_REFUSED, .detail = "confirm a signed release on the device" };
+        if (cb) cb(&event, user);
+        return;
+    }
+#endif
     if (refuse_by_policy(url, cb, user)) return;
     if (refuse_unless_https(url, cb, user)) return;
     ota_ctx_t *ctx = url && *url ? calloc(1, sizeof(*ctx)) : NULL;

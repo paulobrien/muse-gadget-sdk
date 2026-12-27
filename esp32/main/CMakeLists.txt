@@ -38,6 +38,7 @@ set(GADGET_SRCS
     "stack_monitor.c"
     "bug_report.c"
     "ota.c"
+    "community_ota.c"
     "image_fetch.c"
     "session_image.c"
     "mg_face.c"

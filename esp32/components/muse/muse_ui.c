@@ -110,6 +110,7 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_voice.h"
 #if CONFIG_MUSE_SCREEN_ROTATION
 #include "muse_rotation.h"
+#include "muse_update.h"
 #include "muse_wifi_portal.h"
 #include "muse_motion.h"
 #endif
@@ -4960,6 +4961,9 @@ static bool orient_held(void)
 #endif
 #if MUSE_PHONE_PORTAL
     held = held || muse_portal_active();
+#endif
+#if CONFIG_MUSE_COMMUNITY_OTA
+    held = held || muse_update_hold();
 #endif
     return held;
 }

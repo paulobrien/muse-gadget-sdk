@@ -102,6 +102,7 @@
 #include "muse_latest_reply.h"
 #endif
 #include "muse_voice.h"
+#include "muse_update.h"
 #if CONFIG_MUSE_LONG_NOTES
 #include "muse_journal.h"
 #endif
@@ -2166,6 +2167,10 @@ static void input_task(void *arg)
                             (bench & MUSE_BTN_AUX_PRESS ? MUSE_BTN_AUX_RELEASE : 0);
             ev |= bench;
         }
+#if CONFIG_MUSE_COMMUNITY_OTA
+        /* Never start a call or sleep from the side keys during an install. */
+        if (muse_update_hold()) ev = 0;
+#endif
         /* A user's key press or touch (the bench's too): link modes sleep ->
          * ready, a talk press active, before any filter below
          * takes the press for itself (a vibration test, the video view). */
@@ -3215,6 +3220,12 @@ static bool console_command(char *line, bool whole)
         }
         return true;
     }
+#if CONFIG_MUSE_COMMUNITY_OTA
+    if (!strcmp(line, "update.status")) {
+        muse_update_status();
+        return true;
+    }
+#endif
 #if CONFIG_MUSE_LONG_NOTES
     /* Read-only, no audio, account IDs, thread IDs or remote record/send. */
     if (!strcmp(line, "notes.status")) {

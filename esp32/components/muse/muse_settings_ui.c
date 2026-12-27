@@ -66,6 +66,7 @@
 #include "muse_home.h"
 #include "muse_vol_show.h"
 #include "muse_voice.h"
+#include "muse_update.h"
 #if CONFIG_MUSE_LONG_NOTES
 #include "muse_journal.h"
 #include "muse_journal_store.h"
@@ -2782,6 +2783,29 @@ static const char *about_hint(void)
 
 static void on_about_fw(lv_event_t *e);
 
+#if CONFIG_MUSE_COMMUNITY_OTA
+static lv_obj_t *s_update_check, *s_update_confirm, *s_update_note;
+
+static void on_update(lv_event_t *e)
+{
+    if (muse_ui_settings_prompt_covered() || s_current != s_aboutp) return;
+    if (lv_event_get_target(e) == s_update_confirm) muse_update_install();
+    else muse_update_check();
+}
+
+static void tick_update(void)
+{
+    char message[128];
+    muse_update_state_t state = muse_update_state();
+    bool busy = muse_update_hold() || state == UPDATE_CHECKING;
+    if (busy) lv_display_trigger_activity(lv_display_get_default());
+    muse_update_message(message, sizeof(message));
+    set_text(s_update_note, message);
+    lv_obj_set_hidden(s_update_check, busy || state == UPDATE_READY);
+    lv_obj_set_hidden(s_update_confirm, state != UPDATE_READY);
+}
+#endif
+
 static void build_about_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
@@ -2790,6 +2814,12 @@ static void build_about_page(lv_obj_t *tile)
     s_about_fw = info_row(list, "FW");
     lv_obj_add_flag(lv_obj_get_parent(s_about_fw), LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(lv_obj_get_parent(s_about_fw), on_about_fw, LV_EVENT_CLICKED, NULL);
+#if CONFIG_MUSE_COMMUNITY_OTA
+    s_update_note = note(list, "");
+    s_update_check = button(list, "Check for updates", COLOR_ACCENT, on_update, NULL);
+    s_update_confirm = button(list, "Install and restart", COLOR_ACCENT, on_update, NULL);
+    tick_update();
+#endif
     s_about_id = info_row(list, "ID");
     s_about_reset = info_row(list, "Last reset");
     s_about_note = note(list, about_hint());
@@ -2798,6 +2828,9 @@ static void build_about_page(lv_obj_t *tile)
 
 static void tick_about(void)
 {
+#if CONFIG_MUSE_COMMUNITY_OTA
+    tick_update();
+#endif
     set_text(s_about_model, muse_board->name);
     set_text(s_about_fw, esp_app_get_description()->version);
     muse_ble_status_t b;
