@@ -60,7 +60,13 @@ static const char *TAG = "board";
 
 #define DRAW_BUF_LINES 118      /* four bands to the screen (muse_lcd_bands.h) */
 #define LCD_TE GPIO_NUM_13      /* the panel's tearing effect, on both boards */
+#if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_LONG_NOTES
+/* Four full rows per DMA buffer still fit the video converter's row group.
+ * Leave the LVGL bands in PSRAM at full size and send smaller pieces. */
+#define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 4 * 2)
+#else
 #define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 8 * 2)
+#endif
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175
 #define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms */
 #else

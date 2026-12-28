@@ -68,7 +68,13 @@ static const char *TAG = "board";
 #define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms while awake */
 #define PMU_REST_MS 200         /* longest wait for a latched power-key event */
 #define DRAW_BUF_LINES 112      /* four bands to the screen (muse_lcd_bands.h) */
+#if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_LONG_NOTES
+/* Four full rows per DMA buffer still fit the video converter's row group.
+ * Leave the LVGL bands in PSRAM at full size and send smaller pieces. */
+#define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 4 * 2)
+#else
 #define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 8 * 2)
+#endif
 #define EXIO_RESET (IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1 | IO_EXPANDER_PIN_NUM_2)
 
 static esp_lcd_panel_io_handle_t s_io;

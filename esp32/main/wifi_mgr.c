@@ -629,6 +629,14 @@ void wifi_mgr_init(void) {
     s_sta_netif = esp_netif_create_default_wifi_sta();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+#if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_LONG_NOTES
+    /* Both AMOLED builds reserve DMA memory for the animation decoder
+     * alongside the keyword model. Bound the permanent Wi-Fi pool, keeping
+     * the dynamic queues in PSRAM and the display and codec safety floors. */
+    if (cfg.static_tx_buf_num > 4) cfg.static_tx_buf_num = 4;
+    if (cfg.static_rx_buf_num > 6) cfg.static_rx_buf_num = 6;
+    if (cfg.rx_ba_win > 6) cfg.rx_ba_win = 6;
+#endif
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
