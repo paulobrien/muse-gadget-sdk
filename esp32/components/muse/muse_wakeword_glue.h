@@ -44,6 +44,7 @@
 typedef struct {
     bool enabled;
     bool listening;
+    bool ready;
     const char *runner;
     int state;   /* muse_ww_state_t, kept as int to stay dependency-free */
     uint32_t wakes, cancels, submits, conversions, suppressed_wakes;
@@ -55,6 +56,11 @@ typedef struct {
 /* Once, after muse_voice_start. Synthetic events go to `queue` (the
  * muse_input queue). Failure only loses wake word; voice still runs. */
 esp_err_t muse_wakeword_init(QueueHandle_t queue);
+#if CONFIG_MUSE_LONG_NOTES
+#include "muse_wake_policy.h"
+unsigned muse_wakeword_mode(void);
+void muse_wakeword_cycle(void);
+#endif
 
 /* Tap hook: one chunk just read by muse_voice. Cheap and
  * non-blocking (a ring copy); inference never runs here. */

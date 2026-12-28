@@ -145,7 +145,11 @@ static const char *const ITEM_ACTIONS[ITEM_COUNT] = {
     [ITEM_BRIGHTNESS] = "Change",
     [ITEM_MIC] = "Change",
 #if CONFIG_MUSE_WAKEWORD_ENABLE
+#if CONFIG_MUSE_LONG_NOTES
+    [ITEM_WAKE] = "Change",
+#else
     [ITEM_WAKE] = "Toggle",
+#endif
 #endif
     [ITEM_SLEEP] = "Change",
 #if CONFIG_MUSE_SMALL_FULL_REPLY
@@ -321,7 +325,11 @@ static void value_text(int item, char *buf, size_t n)
         break;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     case ITEM_WAKE:
+#if CONFIG_MUSE_LONG_NOTES
+        strlcpy(buf, muse_wake_label(muse_wakeword_mode()), n);
+#else
         strlcpy(buf, muse_wakeword_enabled() ? "On" : "Off", n);
+#endif
         break;
 #endif
     case ITEM_SLEEP:
@@ -578,7 +586,11 @@ static void activate(int item, int direction)
         break;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     case ITEM_WAKE:
+#if CONFIG_MUSE_LONG_NOTES
+        muse_wakeword_cycle();
+#else
         muse_wakeword_set_enabled(!muse_wakeword_enabled());
+#endif
         break;
 #endif
     case ITEM_SLEEP:

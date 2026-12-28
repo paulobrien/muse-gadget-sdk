@@ -2100,11 +2100,16 @@ static void on_notes_sw(lv_event_t *e)
 #endif
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
-/* The listening opt-in, shared with wake.on and the quick menu, and persisted
- * by muse_wakeword_set_enabled. */
+/* Local opt-in, also reflected in the quick menu. */
 static void on_wake_sw(lv_event_t *e)
 {
+#if CONFIG_MUSE_LONG_NOTES
+    (void)e;
+    muse_wakeword_cycle();
+    set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
+#else
     muse_wakeword_set_enabled(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+#endif
 }
 #endif
 
@@ -2444,8 +2449,15 @@ static void build_sound_page(lv_obj_t *tile)
     }
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
+#if CONFIG_MUSE_LONG_NOTES
+    row(list, NULL, "Hey Muse", &s_wake_sw, on_wake_sw, NULL);
+    set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
+    note(list, "Tap to change. On Home, say Hey Muse, then speak. A pause sends your message.");
+    note(list, "Screen or USB also listens with the screen off while plugged in. Mute to pause.");
+#else
     s_wake_sw = switch_row(list, "Wake word", muse_wakeword_enabled(), on_wake_sw);
     note(list, "Listens for \"Hey Muse\" so you can start a voice note without holding the talk button.");
+#endif
 #endif
 #if CONFIG_MUSE_PHOTO_NOTES
     switch_row(list, "Photo with voice notes", muse_settings_photo_notes(), on_photo_sw);
@@ -2465,10 +2477,14 @@ static void tick_sound(void)
         lv_obj_set_state(s_spk_sw, LV_STATE_CHECKED, on);
     }
 #if CONFIG_MUSE_WAKEWORD_ENABLE
+#if CONFIG_MUSE_LONG_NOTES
+    set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
+#else
     bool wake_on = muse_wakeword_enabled();   /* also toggled by the menu, serial, wakeword.disable */
     if (s_wake_sw && wake_on != lv_obj_has_state(s_wake_sw, LV_STATE_CHECKED)) {
         lv_obj_set_state(s_wake_sw, LV_STATE_CHECKED, wake_on);
     }
+#endif
 #endif
     if (s_spk_mute) {   /* muted for as long as it lasts */
         bool muted = muse_vol_muted(on, muse_settings_volume());

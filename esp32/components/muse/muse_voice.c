@@ -2944,6 +2944,12 @@ void muse_journal_feed(void)
     /* Never replay a press made during a review as a new call. */
     muse_input_event_t ev;
     while (xQueueReceive(s_queue, &ev, 0) == pdTRUE) {
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+        if (ev_synthetic(&ev)) {
+            if (ev.type == MUSE_PTT_DOWN) muse_wakeword_turn_ended();
+            continue;   /* an old detector event must never stop a long recording */
+        }
+#endif
         muse_input_clear_call_pending(ev.mark);
         muse_journal_leave();
     }
@@ -2973,7 +2979,9 @@ static void voice_task(void *arg)
                 atomic_store(&s_wifi_turn, true);
                 muse_wifi_power(MUSE_WIFI_FULL);
                 pre_reset();
+                muse_wakeword_set_ptt_turn(true);
                 muse_journal_run();
+                muse_wakeword_set_ptt_turn(false);
                 pre_reset();
                 continue;
             }
@@ -2993,12 +3001,12 @@ static void voice_task(void *arg)
             }
 #endif
             bool battery = muse_state_on_battery();
-            /* A client's playback keeps the codecs on, asleep or not, and so
-             * does the wake word opt-in. Not muse_wakeword_listening(): it
-             * reads false while resting, and briefly after a reply until the
-             * wake task applies playback off. */
-            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&
-                        !muse_wakeword_enabled();
+            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing();
+#if !CONFIG_MUSE_LONG_NOTES
+            /* Other boards can opt into wake listening on battery while asleep.
+             * Both AMOLED policies always let the codecs rest in that state. */
+            rest = rest && !muse_wakeword_enabled();
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
             rest = rest && !call_waiting();   /* a call asked for (muse_input_call wakes this wait) starts now */
 #endif

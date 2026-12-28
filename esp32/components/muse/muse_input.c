@@ -3386,8 +3386,11 @@ static bool console_command(char *line, bool whole)
 #endif
     /* Bench: the screen on (and its idle timer restarted), as a key would.
      * With the wake word built in, "wake" is its status instead (below). */
-#if !CONFIG_MUSE_WAKEWORD_ENABLE
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    if (!strcmp(line, "screen.wake")) {
+#else
     if (!strcmp(line, "wake")) {
+#endif
         ESP_LOGI("mg.bench", "wake: %s", muse_state_asleep() ? "waking the screen" : "already awake");
         set_asleep(false, "console");
         muse_state_poke();
@@ -3396,7 +3399,6 @@ static bool console_command(char *line, bool whole)
         fflush(stdout);
         return true;
     }
-#endif
 #if CONFIG_IDF_TARGET_ESP32S31
     if (!strcmp(line, "flashops")) {
         muse_faultlog_dump("muse_input");   /* the S31 fault log's flash operations (muse_restart.h) */
@@ -3610,9 +3612,13 @@ static bool console_command(char *line, bool whole)
         }
         muse_wakeword_status_t st;
         muse_wakeword_status(&st);
-        printf("@wake {\"enabled\":%s,\"listening\":%s,\"runner\":\"%s\",\"wakes\":%u,\"cancels\":%u,"
+        unsigned mode = st.enabled;
+#if CONFIG_MUSE_LONG_NOTES
+        mode = muse_wakeword_mode();
+#endif
+        printf("@wake {\"mode\":%u,\"ready\":%s,\"enabled\":%s,\"listening\":%s,\"runner\":\"%s\",\"wakes\":%u,\"cancels\":%u,"
                "\"submits\":%u,\"drops\":%u}\n",
-               st.enabled ? "true" : "false", st.listening ? "true" : "false", st.runner,
+               mode, st.ready ? "true" : "false", st.enabled ? "true" : "false", st.listening ? "true" : "false", st.runner,
                (unsigned)st.wakes, (unsigned)st.cancels, (unsigned)st.submits,
                (unsigned)st.dropped_frames);
         fflush(stdout);
