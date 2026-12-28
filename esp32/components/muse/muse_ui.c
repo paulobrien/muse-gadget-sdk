@@ -4954,10 +4954,17 @@ static bool controls_clear(int x, int y)
 
 static void orient_controls(void)
 {
+    /* Use the same native-to-screen transform at startup and on every
+     * turn. Subtracting the 1.75C upright correction here would leave
+     * both hints a quarter turn away from their keys. */
+    const unsigned panel_turn = muse_display_turn();
+    orient_hint(s_mic_icon, &muse_board->talk_hint, panel_turn);
+    orient_hint(s_aux_icon, &muse_board->aux_hint, panel_turn);
+    lv_obj_update_layout(lv_screen_active());
     if (s_speaker) {
         const int r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
         int x = s_spk_x, y = s_spk_y;
-        if (muse_board->round && muse_case_turn(muse_display_turn()) == 1) {   /* right edge now across the top */
+        if (muse_board->round && panel_turn == 1) {   /* right edge now across the top */
             const int d = s_ring_in - r - 4;
             while (y < 0 && !controls_clear(x, y)) {
                 y += 4;
@@ -5017,9 +5024,6 @@ static void orient_screen(void)
                                 muse_settings_rotation(), muse_board->round);
     if (next < 0 || (unsigned)next == muse_display_turn() || orient_held()) return;
     muse_display_set_turn(next);
-    orient_hint(s_mic_icon, &muse_board->talk_hint, muse_case_turn(next));
-    orient_hint(s_aux_icon, &muse_board->aux_hint, muse_case_turn(next));
-    lv_obj_update_layout(lv_screen_active());
     orient_controls();
     lv_obj_update_layout(lv_screen_active());
     hide_hints_under_replies();

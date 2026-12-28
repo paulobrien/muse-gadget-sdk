@@ -7,9 +7,9 @@
  * allowed only on a square. Pixel rectangles have exclusive right/bottom. */
 enum { MUSE_ROTATE_AUTO = 4 };
 
-/* Turns sent to the panel are absolute. Fixed modes and button positions
- * are relative to the enclosure with the two buttons on the right.
- * On the 32 MB 1.75C that pose measures edge 2 and needs panel turn 1. */
+/* Fixed orientation and calibration use the default reading position.
+ * Button hints use native panel coordinates, just like touch. The 1.75C
+ * needs panel turn 1 for upright text, with talk above it on the left. */
 #if defined(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C) && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
 enum { MUSE_PANEL_UPRIGHT = 1, MUSE_DEFAULT_UPRIGHT = 1 };
 #else

@@ -385,7 +385,8 @@ static const muse_board_t s_board = {
 #else
     .talk_button = "top",
     .aux_button = "bottom",
-    /* Side buttons: PWR (talk) above BOOT (sleep/off), on the right. */
+    /* Native panel coordinates. At the 1.75C upright turn these are
+     * top left (PWR, talk) and top right (BOOT, sleep/off). */
     .talk_hint = { LV_ALIGN_CENTER, 153, -129 },    /* 40 degrees above/below 3 o'clock */
     .aux_hint = { LV_ALIGN_CENTER, 153, 129 },
 #endif

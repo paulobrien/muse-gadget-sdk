@@ -180,12 +180,19 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
     lv_label_set_text(title, muse_lang_menu("LATEST REPLY"));
     lv_obj_set_style_text_font(title, muse_lang_label_font(lv_label_get_text(title), &lv_font_unscii_16), 0);
     muse_theme_set_style_text_color(title, lv_color_hex(0x8b84a8), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 55);
+    /* The 368 x 448 screen can use the upper corners. Leave a separate
+     * row for New reply above the page dots, clear of the scroll area. */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    enum { TITLE_Y = 34, TEXT_Y = 72, TEXT_H = 274, NEW_Y = 356 };
+#else
+    enum { TITLE_Y = 55, TEXT_Y = 106, TEXT_H = 280, NEW_Y = 372 };
+#endif
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, TITLE_Y);
 
     s_scroll = lv_obj_create(s_tile);
     lv_obj_remove_style_all(s_scroll);
-    lv_obj_set_size(s_scroll, 320, 280);
-    lv_obj_align(s_scroll, LV_ALIGN_TOP_MID, 0, 106);
+    lv_obj_set_size(s_scroll, 320, TEXT_H);
+    lv_obj_align(s_scroll, LV_ALIGN_TOP_MID, 0, TEXT_Y);
     lv_obj_set_scroll_dir(s_scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_scroll, LV_SCROLLBAR_MODE_ACTIVE);
     lv_obj_remove_flag(s_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
@@ -207,8 +214,11 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
 
     s_new = lv_button_create(s_tile);
     lv_obj_set_size(s_new, 190, 42);
-    lv_obj_align(s_new, LV_ALIGN_TOP_MID, 0, 372);
+    lv_obj_align(s_new, LV_ALIGN_TOP_MID, 0, NEW_Y);
     muse_theme_set_style_bg_color(s_new, lv_color_hex(0xa77dff), 0);
+#if CONFIG_MUSE_OUTFIT_COLORS
+    muse_theme_set_style_text_color(s_new, lv_color_black(), 0);
+#endif
     lv_obj_set_style_radius(s_new, 21, 0);
     lv_obj_set_style_shadow_width(s_new, 0, 0);
     lv_obj_t *new_label = lv_label_create(s_new);
