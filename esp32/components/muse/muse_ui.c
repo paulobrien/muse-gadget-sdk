@@ -1098,7 +1098,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
     const int dx = LV_MAX(LV_ABS(full->x1 - mid), LV_ABS(full->x2 - mid));
     const int dy = LV_MAX(LV_ABS(y1 - cy), LV_ABS(y2 - cy));
     const int inner = LV_MIN(s_w, s_h) / 2 - ARC_INSET - ARC_WIDTH - 3;
-    if (s_ring && dx * dx + dy * dy >= inner * inner) format = MUSE_STRIP_FORMAT;
+    if (s_ring && s_ring_value != 0 && dx * dx + dy * dy >= inner * inner) format = MUSE_STRIP_FORMAT;
 #endif
     lv_draw_buf_t *buf = lv_draw_buf_reshape(dsc->user_data, format, w, y2 - y1 + 1, LV_STRIDE_AUTO);
     if (!buf) {

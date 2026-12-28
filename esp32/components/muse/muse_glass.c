@@ -55,8 +55,8 @@ static int lens(int distance,int width)
 static void tint(muse_glass_t *g,uint32_t p,uint32_t q)
 {
     g->primary=p;g->secondary=q;
-    for(int a=0;a<256;a++) {
-        int t=4*a;
+    for(int a=0;a<128;a++) {
+        int t=8*a;
         int light=crest(wave(g,t+256));
         int amber=crest(wave(g,t+407));
         int ice=crest(wave(g,t+60));
@@ -70,7 +70,7 @@ static void tint(muse_glass_t *g,uint32_t p,uint32_t q)
         r=r*210/peak;green=green*210/peak;b=b*210/peak;
         int f=145+(light*6+flare*2)/4+wave(g,t*2+5)/30;
         int width=69+light+flare/3;
-        for(int d=0;d<64;d++) {
+        for(int d=0;d<GLASS_DEPTH*1.6f;d++) {
             int x=d*20+10;
             int lip=lens(x-34,31);
             int core=lens(x-f,width);
@@ -85,14 +85,15 @@ static void tint(muse_glass_t *g,uint32_t p,uint32_t q)
             int blue=(edge*(ice+light/3)+shade*ice/2+echo*secondary/3)>>8;
             int gold=(focus*(amber+light/4)+shade*flare/3)>>8;
             int spec=(lip*(42+light/2+secondary/4)+echo*(secondary/3))>>8;
-            int fade=min_i(256,min_i(x*7,(1280-x)*2));
+            int fade=limit(min_i(x*7,(GLASS_DEPTH*32-x)*2));
             int rr=(r*k>>8)+spec+white+gold+blue/6;
             int gg=(green*k>>8)+spec+white+gold*3/8+blue/3;
             int bb=(b*k>>8)+spec+white+blue+gold/9;
             if(p==0x26efa3 && q==0x59ffe1) {
                 gg+=gold+blue/2;rr=white+spec+k/4;bb+=gold/2;
             }
-            g->film[a*96+10+d]=rgb(rr*fade>>8,gg*fade>>8,bb*fade>>8);
+            uint16_t pixel=rgb(rr*fade>>8,gg*fade>>8,bb*fade>>8);
+            g->film[a*80+10+d]=g->panel_order?__builtin_bswap16(pixel):pixel;
         }
     }
 }
@@ -174,8 +175,8 @@ void muse_glass_frame(muse_glass_t *g,glass_mode_t mode,uint32_t ms,unsigned lev
         int inner=i-phase-rot+tilt/2-drift+pulse;
         inner+=(wave(g,inner)*stretch+wave(g,2*inner+phase)*fold)>>10;
         int shift=((open+2)*crest(wave(g,inner+256)))>>8;
-        g->rays[i][0]=(uint16_t)(((unsigned)outer&1023)>>2)*96+10;
-        g->rays[i][1]=(uint16_t)(((unsigned)inner&1023)>>2)*96+10+shift;
+        g->rays[i][0]=(uint16_t)(((unsigned)outer&1023)>>3)*80+10;
+        g->rays[i][1]=(uint16_t)(((unsigned)inner&1023)>>3)*80+10+shift;
     }
     if(muse_glass_wave(mode)) ribbon(g,(ms*5u/4u)&1023);
 }

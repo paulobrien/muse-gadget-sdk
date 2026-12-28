@@ -58,11 +58,17 @@ static esp_err_t motion_enable(bool enable)
 
 static const char *TAG = "board";
 
-#define DRAW_BUF_LINES 118      /* four bands to the screen (muse_lcd_bands.h) */
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_ENHANCED_UI
+/* Bound the time a single LVGL band owns the bus and keep room for
+ * the current avatar pack when the panel shadow and wake engine coexist. */
+#define DRAW_BUF_LINES 32
+#else
+#define DRAW_BUF_LINES 118
+#endif
 #define LCD_TE GPIO_NUM_13      /* the panel's tearing effect, on both boards */
 #if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_LONG_NOTES
 /* Four full rows per DMA buffer still fit the video converter's row group.
- * Leave the LVGL bands in PSRAM at full size and send smaller pieces. */
+ * DMA buffers are independent of the PSRAM band height. */
 #define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 4 * 2)
 #else
 #define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 8 * 2)

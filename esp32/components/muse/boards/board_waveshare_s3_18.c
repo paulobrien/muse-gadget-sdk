@@ -67,10 +67,16 @@ static const char *TAG = "board";
 #define BOOT_GPIO GPIO_NUM_0
 #define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms while awake */
 #define PMU_REST_MS 200         /* longest wait for a latched power-key event */
-#define DRAW_BUF_LINES 112      /* four bands to the screen (muse_lcd_bands.h) */
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_ENHANCED_UI
+/* Bound the time a single LVGL band owns the bus and keep room for
+ * the current avatar pack when the panel shadow and wake engine coexist. */
+#define DRAW_BUF_LINES 32
+#else
+#define DRAW_BUF_LINES 112
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_LONG_NOTES
 /* Four full rows per DMA buffer still fit the video converter's row group.
- * Leave the LVGL bands in PSRAM at full size and send smaller pieces. */
+ * DMA buffers are independent of the PSRAM band height. */
 #define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 4 * 2)
 #else
 #define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 8 * 2)

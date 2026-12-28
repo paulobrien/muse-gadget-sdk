@@ -370,8 +370,7 @@ static bool edge_send(glass_edge_t *e,int *k)
             int n=rows<w->h-j?rows:w->h-j;
             if(!take_chunk("reflection",0)) return false;
             uint16_t *dst=(uint16_t *)s_chunk[*k];
-            const uint32_t *p=e->pixel+w->at+j*w->w;
-            for(int t=0;t<n*w->w;t++) dst[t]=glass_edge_colour(&e->lens,p[t]);
+            glass_edge_fill(e,dst,w->at+j*w->w,n*w->w);
             if(!wire_idle(1)) return false;
             if(esp_lcd_panel_draw_bitmap(s_panel,w->x,w->y+j,w->x+w->w,w->y+j+n,dst)!=ESP_OK) {
                 xSemaphoreGive(s_chunk_free);
@@ -424,9 +423,9 @@ static TickType_t edge_wait(int *k)
     atomic_fetch_add(&edge_time,elapsed);
     atomic_fetch_add(&edge_updates,1);
     edge_last=end;
-    edge_due=now+period*1000;
+    edge_due=now+(period==31?29000:period*1000);
     /* Bound cost under load. Always leave time for touch, LVGL and audio. */
-    edge_min=end+8500;
+    edge_min=end+4300;
     return 1;
 }
 #endif

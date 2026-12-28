@@ -5,8 +5,8 @@
 
 /* RGB565, one polar quadrant. Bits 6..13 are the direction, 0..5 the depth
  * in units of 5/8 pixel. The two surfaces of the lens move independently. */
-enum { GLASS_ROWS = 233, GLASS_INSET = 5, GLASS_DEPTH = 40,
-       GLASS_ANGLES = 1024, GLASS_PIXELS = 15800, GLASS_WAVE = 204, GLASS_HALF = 15 };
+enum { GLASS_ROWS = 233, GLASS_INSET = 5, GLASS_DEPTH = 28,
+       GLASS_ANGLES = 1024, GLASS_PIXELS = 11200, GLASS_WAVE = 204, GLASS_HALF = 15 };
 typedef enum { GLASS_OFF, GLASS_HOME, GLASS_LISTEN, GLASS_BUSY, GLASS_REPLY,
                GLASS_NOTE, GLASS_SAVED } glass_mode_t;
 typedef struct { uint16_t start, end, offset; } glass_row_t;
@@ -15,7 +15,8 @@ typedef struct {
     glass_mode_t mode;
     glass_row_t rows[GLASS_ROWS];
     uint16_t samples[GLASS_PIXELS];
-    uint16_t film[256*96];
+    uint16_t film[128*80];
+    bool panel_order;
     uint16_t rays[GLASS_ANGLES][2];
     uint16_t ribbon[GLASS_WAVE][2*GLASS_HALF+1];
     int16_t sine[1024];

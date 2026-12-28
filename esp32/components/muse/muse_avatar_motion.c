@@ -147,7 +147,7 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
     if(old)release_frame(&old->view);
 }
 void muse_avatar_motion_enable(bool enabled) { atomic_store(&s_enabled,enabled); if(!enabled) {atomic_store(&s_want,-1);publish(NULL);} else {atomic_store(&s_failed,false);atomic_store(&s_retry_after,0);} }
-static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
+static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p,bool *low_memory) {
 #if defined(MUSE_AVATAR_BUILTIN_PACK)
     /* A development pack built into the app (MUSE_AVATAR_ANIMATIONS_PACK).
      * It has no paired-VM binding and plays whatever the current avatar, so
@@ -160,7 +160,7 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     uint8_t *data=size>96 && size<=MUSE_AVATAR_PACK_MAX &&
         heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
         heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
-    if(!data) return NULL;
+    if(!data) {if(low_memory)*low_memory=true;return NULL;}
     memcpy(data,pack_start,size);
     if(!muse_avatar_pack_parse(data,size,data+28,p)) {heap_caps_free(data);return NULL;}
     return data;
@@ -174,6 +174,7 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     if(ok) ok=fread(stored_binding,1,32,f)==32 && !memcmp(stored_binding,binding,32);
     uint8_t *data=ok && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
         heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    if(ok && !data && low_memory)*low_memory=true;
     ok=data && fread(data,1,size,f)==size && !ferror(f);
     fclose(f);
     if(ok) ok=muse_avatar_pack_parse(data,size,source,p);
@@ -202,7 +203,7 @@ static uint16_t rgb(int y,int u,int v) {
 }
 unsigned muse_avatar_motion_cached_coverage(const uint8_t source[32],const uint8_t binding[32]) {
     muse_avatar_pack_t pack;
-    uint8_t *bytes=load_pack(source,binding,&pack);
+    uint8_t *bytes=load_pack(source,binding,&pack,NULL);
     if(!bytes)return 0;
     heap_caps_free(bytes);
     return pack.coverage;
@@ -301,16 +302,19 @@ static void run(void *arg) {
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
     int64_t due=0,paused_since=0,last_pub=0,voice_next=0;
     bool idle_stop=false;
+    int resident=-1;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
         if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
         if(atomic_load(&s_yields)) { epoch=wanted_epoch; idle_stop=true; break; }
-        if(wanted_epoch!=epoch) {
+        if(wanted_epoch!=epoch || (resident>=0 && atomic_load(&s_want)!=resident)) {
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
             heap_caps_free(scratch);scratch=NULL;
             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
-            bytes=load_pack(source,binding,&pack);
-            if(!bytes) {atomic_store(&s_failed,true);break;}
+            resident=-1;
+            bool low_memory=false;
+            bytes=load_pack(source,binding,&pack,&low_memory);
+            if(!bytes) {if(!low_memory)atomic_store(&s_failed,true);break;}
             atomic_store(&s_coverage,pack.coverage);atomic_store(&s_loaded,(unsigned)pack.size);
         }
         int want=atomic_load(&s_want);
@@ -343,9 +347,24 @@ static void run(void *arg) {
         if(want!=clip || !dec) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
-            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+decoder_bytes(pack.width,pack.height) ||
-               heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN) break;
             size_t workspace=workspace_bytes(pack.width,pack.height);
+            size_t need=RESERVE+decoder_bytes(pack.width,pack.height)-(scratch?workspace:0);
+            /* Keep the validated clip across loops on memory-constrained boards.
+             * Reload and validate the full pack only on a change of pose. */
+            if(resident>=0 && resident!=want) continue;
+            if(resident<0 && pack.size>pack.clip[want].bytes &&
+               heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<need+192*1024) {
+                muse_avatar_clip_t *selected=&pack.clip[want];
+                memmove(bytes,bytes+selected->offset,selected->bytes);
+                uint8_t *smaller=heap_caps_realloc(bytes,selected->bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+                if(smaller) {bytes=smaller;pack.size=selected->bytes;}
+                pack.data=bytes;
+                selected->offset=0;
+                resident=want;
+                atomic_store(&s_loaded,(unsigned)pack.size);
+            }
+            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<need ||
+               heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN) break;
             if(!scratch) scratch=heap_caps_malloc(workspace,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!scratch) {atomic_store(&s_failed,true);break;}
             dec=muse_vdec_open(MUSE_VIDEO_CODEC_H264,pack.width,pack.height);
