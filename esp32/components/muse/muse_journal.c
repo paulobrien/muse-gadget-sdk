@@ -5,6 +5,7 @@
 #include "muse_journal_wire.h"
 #include "muse_chat_priv.h"
 #include "muse_audio.h"
+#include "muse_motion.h"
 #include "muse_link.h"
 #include "muse_mic_ring.h"
 #include "muse_passcode.h"
@@ -25,6 +26,7 @@ typedef struct {
     journal_store_t note;
     union { mg_opus_enc_t enc; mg_opus_dec_t dec; } codec;
     int16_t samples[320];
+    uint8_t quiet[(J_MAX+7)/8];
     uint8_t raw[6144];
     char body[8192+8];
     size_t used;
@@ -97,6 +99,12 @@ static const char *capture(work_t *w, journal_view_t *v)
             err = "Mic or codec stopped";
             break;
         }
+        unsigned energy = 0;
+        for (unsigned i = 0; i < 320; ++i) {
+            int sample = w->samples[i];
+            energy += (unsigned)(sample < 0 ? -sample : sample);
+        }
+        if (energy <= 320u * 200u) w->quiet[j->frames/8] |= 1u << (j->frames%8);
         ++j->frames;
         if (j->frames % J_SECTOR_FRAMES == 0) {
             err = journal_store(j, STORE_APPEND, J_SECTOR_FRAMES);
@@ -114,6 +122,7 @@ static const char *capture(work_t *w, journal_view_t *v)
         const char *e = journal_store(j, STORE_APPEND, tail);
         if (e) return e;
     } else if (err) return err;
+    journal_choose_cuts(j, w->quiet);
     const char *e = journal_store(j, STORE_SEAL, 0);
     if (e) return e;
     if (err) return err;
@@ -155,9 +164,12 @@ static const char *deliver(work_t *w, journal_view_t *v, bool send)
     if (!mg_opus_dec_init(&w->codec.dec)) return "Codec unavailable";
     if (send && !muse_hatch_ready()) return "Connect Wi-Fi, then send";
     if (!send && !muse_settings_speaker_on()) return "Enable speaker first";
+#ifdef ESP_PLATFORM
+    if (!send && muse_motion_quiet()) return "Playback muted by quiet mode";
+#endif
     unsigned part = send ? j->sent : 0;
     if (part >= v->parts) return "Already sent";
-    unsigned from = journal_boundary(j->frames, part);
+    unsigned from = journal_cut(j, part);
     /* Decode from the start of the preceding sector for decoder warmup
      * when manually resuming. No old frames are sent again. */
     unsigned i = from > J_SECTOR_FRAMES ? (from/J_SECTOR_FRAMES - 1)*J_SECTOR_FRAMES : 0;
@@ -165,7 +177,7 @@ static const char *deliver(work_t *w, journal_view_t *v, bool send)
     v->message = send ? "Sending" : "Playing";
     publish(v);
     for (; part < v->parts; ++part) {
-        unsigned end = journal_boundary(j->frames, part + 1);
+        unsigned end = journal_cut(j, part + 1);
         if (send) {
             if (!active()) return "Stopped. Note kept";
             size_t len = journal_head(w->body, sizeof(w->body), muse_chat_node_id(),

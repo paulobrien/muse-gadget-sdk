@@ -45,9 +45,30 @@ void muse_display_set_turn(unsigned turn) { atomic_store(&s_turn, turn); }
 #endif
 
 bool muse_motion_active(void) { return atomic_load(&s_active); }
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_clock.h"
+#include "muse_daily.h"
+static atomic_bool s_scheduled;
+static bool scheduled(uint32_t now)
+{
+    static uint32_t sampled;
+    if (!muse_settings_quiet_hours()) return false;
+    if (sampled && now - sampled < 1000) return atomic_load(&s_scheduled);
+    sampled = now;
+    struct tm local;
+    return muse_clock_local(&local) && muse_quiet_interval(local.tm_hour,
+                   muse_settings_quiet_hour(false), muse_settings_quiet_hour(true));
+}
+bool muse_motion_quiet(void) { return atomic_load(&s_quiet) || atomic_load(&s_scheduled); }
+unsigned muse_motion_wake_count(void) { return atomic_load(&s_wakes); }
+#else
 bool muse_motion_quiet(void) { return atomic_load(&s_quiet); }
+#endif
 uint32_t muse_motion_poll_ms(void)
 {
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+    if (atomic_load(&s_scheduled)) return muse_state_asleep() ? 250 : 100;
+#endif
     return muse_settings_lift_wake() ? 50 : muse_state_asleep() ? 250 : 100;
 }
 
@@ -85,7 +106,13 @@ bool muse_motion_tick(uint32_t now)
         if (s_core.have_reference) s_core.rebase = true;
     }
     s_was_asleep = asleep;
-    bool gestures = muse_settings_lift_wake() || muse_settings_face_down_quiet(), wanted = gestures, retry = false;
+    bool lift = muse_settings_lift_wake();
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+    bool silent = scheduled(now);
+    atomic_store(&s_scheduled, silent);
+    lift = lift && !silent;
+#endif
+    bool gestures = lift || muse_settings_face_down_quiet(), wanted = gestures, retry = false;
 #if CONFIG_MUSE_SCREEN_ROTATION
     /* Auto keeps the sensor on while awake beside the gestures. After a fault, a switch turned back on retries it
      * as without Auto: both gestures off then one on, or Orientation off Auto and back. */
@@ -129,7 +156,7 @@ bool muse_motion_tick(uint32_t now)
     bool wake = muse_motion_update(&s_core, a, now);
     atomic_store(&s_pose, s_core.pose);
     atomic_store(&s_quiet, muse_settings_face_down_quiet() && s_core.pose == MUSE_POSE_DOWN);
-    wake = wake && muse_settings_lift_wake();
+    wake = wake && lift;
     if (wake && asleep) {
         atomic_fetch_add(&s_wakes, 1);
         atomic_store(&s_detection_ms, (uint32_t)(now - s_core.moved_ms));

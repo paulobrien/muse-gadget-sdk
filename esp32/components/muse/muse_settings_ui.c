@@ -52,6 +52,10 @@
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
 #include "muse_settings.h"
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_clock.h"
+#include "muse_daily.h"
+#endif
 #if CONFIG_MUSE_SCREEN_ROTATION
 #include "muse_motion.h"
 #include "muse_rotation.h"
@@ -71,6 +75,7 @@
 #include "muse_journal.h"
 #include "muse_journal_store.h"
 static lv_obj_t *s_journal;
+static bool s_notes_visible;
 #endif
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
@@ -1028,7 +1033,7 @@ static void show(lv_obj_t *p)
         return;
     }
 #if CONFIG_MUSE_LONG_NOTES
-    if (prev && prev == s_journal) muse_journal_leave();
+    if (prev && prev == s_journal && !s_notes_visible) muse_journal_leave();
 #endif
 #if MUSE_PHONE_PORTAL
     if (prev && prev == s_portal) muse_portal_cancel();
@@ -2176,35 +2181,42 @@ static void on_greeting(lv_event_t *e) {
 #endif
 
 #if CONFIG_MUSE_LONG_NOTES
-static lv_obj_t *s_j_status, *s_j_main, *s_j_label, *s_j_play, *s_j_delete, *s_j_delete_text;
-static journal_action_t s_j_confirm;
-static uint32_t s_j_until, s_j_poke;
+typedef struct {
+    lv_obj_t *status, *main, *label, *play, *delete_btn, *delete_text;
+    lv_obj_t *timer, *hint, *fill;
+    journal_action_t confirm;
+    uint32_t until, poke, blocked_until;
+    bool blocked;
+} notes_ui_t;
+static notes_ui_t s_menu_notes, s_quick;
 
-static void tick_journal(void)
+static void tick_journal(notes_ui_t *ui)
 {
     journal_view_t v;
     muse_journal_view(&v);
     char status[160];
-    if (s_j_confirm && (int32_t)(lv_tick_get() - s_j_until) >= 0) s_j_confirm = 0;
+    if (ui->confirm && (int32_t)(lv_tick_get() - ui->until) >= 0) ui->confirm = 0;
     const char *msg = v.message ? v.message : "Checking storage";
+    if (ui->blocked && (int32_t)(lv_tick_get() - ui->blocked_until) >= 0) ui->blocked = false;
+    if (ui->blocked && !v.action) msg = "Busy. Try again";
     const char *main = "Record";
     bool saved = v.frames || v.recovered;
     bool can_send = v.frames && v.sent < v.parts;
     unsigned secs = (v.action ? v.position : v.frames) / J_HZ;
     if (v.action) {
         main = "Stop";
-        if (lv_tick_elaps(s_j_poke) >= 1000) {
-            s_j_poke = lv_tick_get();
+        if (lv_tick_elaps(ui->poke) >= 1000) {
+            ui->poke = lv_tick_get();
             lv_display_trigger_activity(NULL);
             muse_state_poke();
         }
     } else if (!v.ready) main = "Check again";
     else if (saved) main = v.uncertain ? "Retry part" : v.sent ? "Resume send" : "Send to Muse";
-    if (s_j_confirm == J_SEND) {
+    if (ui->confirm == J_SEND) {
         main = v.uncertain ? "Retry anyway" : "Confirm send";
         msg = v.uncertain ? "May duplicate a part. Check Muse." : "Send for transcript and summary?";
     }
-    if (s_j_confirm == J_DELETE) msg = "Remove local copy?";
+    if (ui->confirm == J_DELETE) msg = "Remove local copy?";
     int n = snprintf(status, sizeof(status), "%s\n%02u:%02u", msg, secs/60, secs%60);
     if (n > 0 && n < (int)sizeof(status)) {
         if (v.parts)
@@ -2212,13 +2224,26 @@ static void tick_journal(void)
         else
             snprintf(status+n, sizeof(status)-n, " / %02u:%02u", J_MAX/J_HZ/60, J_MAX/J_HZ%60);
     }
-    set_text(s_j_status, status);
-    set_text(s_j_label, main);
-    set_text(s_j_delete_text, s_j_confirm == J_DELETE ? "Confirm delete" : "Delete");
-    lv_obj_set_flag(s_j_main, LV_OBJ_FLAG_HIDDEN, v.action == J_DELETE || v.action == J_CHECK ||
+    if (ui->timer) {
+        char duration[24], hint[48];
+        snprintf(duration, sizeof(duration), "%02u:%02u", secs/60, secs%60);
+        if (v.parts) snprintf(hint, sizeof(hint), "%u of %u parts sent", v.sent, v.parts);
+        else snprintf(hint, sizeof(hint), "Up to %02u:%02u on device", J_MAX/J_HZ/60, J_MAX/J_HZ%60);
+        set_text(ui->timer, duration);
+        set_text(ui->hint, hint);
+        set_text(ui->status, msg);
+        unsigned total = v.frames && v.action != J_RECORD ? v.frames : J_MAX;
+        unsigned done = v.action ? v.position : v.frames;
+        if (done > total) done = total;
+        lv_obj_set_width(ui->fill, done ? 1 + (done * 251U / total) : 0);
+        muse_theme_set_style_bg_color(ui->fill, lv_color_hex(v.action == J_RECORD ? COLOR_DANGER : COLOR_ACCENT), 0);
+    } else set_text(ui->status, status);
+    set_text(ui->label, main);
+    set_text(ui->delete_text, ui->confirm == J_DELETE ? "Confirm delete" : "Delete");
+    lv_obj_set_flag(ui->main, LV_OBJ_FLAG_HIDDEN, v.action == J_DELETE || v.action == J_CHECK ||
                     (!v.action && v.ready && saved && !can_send));
-    lv_obj_set_flag(s_j_play, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !v.frames);
-    lv_obj_set_flag(s_j_delete, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !saved);
+    lv_obj_set_flag(ui->play, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !v.frames);
+    lv_obj_set_flag(ui->delete_btn, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !saved);
 }
 
 static void on_journal(lv_event_t *e)
@@ -2226,31 +2251,115 @@ static void on_journal(lv_event_t *e)
     journal_view_t v;
     muse_journal_view(&v);
     lv_obj_t *target = lv_event_get_current_target(e);
-    journal_action_t a = v.action ? J_STOP : target == s_j_delete ? J_DELETE :
-                         target == s_j_play ? J_PLAY : !v.ready ? J_CHECK :
+    notes_ui_t *ui = target == s_quick.main || target == s_quick.delete_btn || target == s_quick.play
+                         ? &s_quick : &s_menu_notes;
+    if (ui == &s_quick && !s_notes_visible) return;
+    journal_action_t a = v.action ? J_STOP : target == ui->delete_btn ? J_DELETE :
+                         target == ui->play ? J_PLAY : !v.ready ? J_CHECK :
                          v.frames ? J_SEND : J_RECORD;
     if ((a == J_SEND || a == J_DELETE) &&
-        (s_j_confirm != a || (int32_t)(lv_tick_get() - s_j_until) >= 0)) {
-        s_j_confirm = a;
-        s_j_until = lv_tick_get() + 6000;
+        (ui->confirm != a || (int32_t)(lv_tick_get() - ui->until) >= 0)) {
+        ui->confirm = a;
+        ui->until = lv_tick_get() + 6000;
     } else {
-        s_j_confirm = 0;
-        muse_journal_request(a);
+        ui->confirm = 0;
+        if (!muse_journal_request(a)) {
+            ui->blocked_until = lv_tick_get() + 2200;
+            ui->blocked = true;
+        }
     }
-    tick_journal();
+    tick_journal(ui);
 }
 
 static void build_journal(lv_obj_t *tile)
 {
     lv_obj_t *list;
+    notes_ui_t *ui = &s_menu_notes;
     s_journal = page(tile, "Voice Notes", true, &list);
-    s_j_status = note(list, "Checking storage");
-    s_j_main = button(list, "Record", COLOR_ACCENT, on_journal, &s_j_label);
-    s_j_play = button(list, "Play", COLOR_OK, on_journal, NULL);
-    s_j_delete = button(list, "Delete", COLOR_WARN, on_journal, &s_j_delete_text);
+    ui->status = note(list, "Checking storage");
+    ui->main = button(list, "Record", COLOR_ACCENT, on_journal, &ui->label);
+    ui->play = button(list, "Play", COLOR_OK, on_journal, NULL);
+    ui->delete_btn = button(list, "Delete", COLOR_WARN, on_journal, &ui->delete_text);
     note(list, "One local note. Stop saves it. Send posts numbered parts to a separate Muse chat for a transcript and summary.");
-    s_j_confirm = 0;
+    ui->confirm = 0;
+    ui->blocked = false;
     muse_journal_request(J_CHECK);
+}
+
+/* All controls stay within the central chords of the round 466 px face
+ * and inside the 368 px rectangle. Only the parent tileview handles drags. */
+static lv_obj_t *notes_text(lv_obj_t *tile, const char *text, const lv_font_t *font,
+                            uint32_t color, int y, int width)
+{
+    lv_obj_t *l = label(tile, font, color, text);
+    lv_obj_set_width(l, width);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, y);
+    return l;
+}
+
+static lv_obj_t *notes_box(lv_obj_t *parent, int w, int h, int x, int y, uint32_t color)
+{
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_align(obj, LV_ALIGN_CENTER, x, y);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    muse_theme_set_style_bg_color(obj, lv_color_hex(color), 0);
+    return obj;
+}
+
+static lv_obj_t *notes_key(lv_obj_t *tile, int w, int x, int y, const char *text,
+                           uint32_t color, lv_obj_t **out)
+{
+    bool primary = x == 0;
+    lv_obj_t *b = notes_box(tile, w, primary ? 60 : 52, x, y, primary ? 0x432783 : COLOR_CARD);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    muse_theme_set_style_bg_color(b, lv_color_hex(COLOR_CARD_PRESSED), LV_STATE_PRESSED);
+    lv_obj_t *l = label(b, primary ? &lv_font_montserrat_20 : &lv_font_montserrat_16, color, text);
+    lv_obj_center(l);
+    if (out) *out = l;
+    lv_obj_add_event_cb(b, on_journal, LV_EVENT_CLICKED, NULL);
+    return b;
+}
+
+void muse_notes_tile_build(lv_obj_t *tile)
+{
+    lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(tile, LV_SCROLLBAR_MODE_OFF);
+    muse_theme_set_style_bg_color(tile, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
+    notes_text(tile, "Voice Notes", &lv_font_montserrat_20, COLOR_ACCENT, -166, 224);
+    s_quick.timer = notes_text(tile, "00:00", &lv_font_montserrat_28, COLOR_TEXT, -117, 224);
+    lv_obj_t *track = notes_box(tile, 252, 6, 0, -84, COLOR_CARD_PRESSED);
+    s_quick.fill = notes_box(track, 0, 6, 0, 0, COLOR_ACCENT);
+    lv_obj_align(s_quick.fill, LV_ALIGN_LEFT_MID, 0, 0);
+    s_quick.status = notes_text(tile, "Checking storage", &lv_font_montserrat_16, COLOR_TEXT, -42, 312);
+    s_quick.main = notes_key(tile, 268, 0, 24, "Record", COLOR_TEXT, &s_quick.label);
+    s_quick.play = notes_key(tile, 136, -74, 94, "Play", COLOR_OK, NULL);
+    s_quick.delete_btn = notes_key(tile, 136, 74, 94, "Delete", COLOR_WARN, &s_quick.delete_text);
+    s_quick.hint = notes_text(tile, "", &lv_font_montserrat_16, COLOR_DIM, 150, 264);
+    tick_journal(&s_quick);
+}
+
+void muse_notes_tile_visible(bool visible)
+{
+    if (!s_quick.timer || visible == s_notes_visible) return;
+    s_notes_visible = visible;
+    s_quick.confirm = 0;
+    s_quick.blocked = false;
+    if (visible) {
+        muse_journal_request(J_CHECK);
+        tick_journal(&s_quick);
+    } else muse_journal_leave();
+}
+
+void muse_notes_tile_tick(void)
+{
+    if (s_notes_visible) tick_journal(&s_quick);
 }
 #endif
 
@@ -2402,6 +2511,34 @@ static void on_lift_sw(lv_event_t *e)
     muse_settings_set_lift_wake(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+static lv_obj_t *s_quiet_from, *s_quiet_to, *s_quiet_info;
+static void on_quiet_sw(lv_event_t *e)
+{
+    muse_settings_set_quiet_hours(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+static void on_quiet_hour(lv_event_t *e)
+{
+    muse_settings_step_quiet_hour(lv_event_get_user_data(e) != NULL);
+}
+static void tick_quiet_hours(void)
+{
+    struct tm local;
+    char buf[96];
+    unsigned start = muse_settings_quiet_hour(false), end = muse_settings_quiet_hour(true);
+    snprintf(buf, sizeof(buf), "%02u:00", start);
+    set_text(s_quiet_from, buf);
+    snprintf(buf, sizeof(buf), "%02u:00", end);
+    set_text(s_quiet_to, buf);
+    if (muse_clock_local(&local)) {
+        bool silent = muse_settings_quiet_hours() && muse_quiet_interval(local.tm_hour, start, end);
+        snprintf(buf, sizeof(buf), "Local time %02d:%02d. %s", local.tm_hour, local.tm_min,
+                 silent ? "Speaker and lift wake paused." : "Quiet hours pause sound and lift wake.");
+        set_text(s_quiet_info, buf);
+    } else set_text(s_quiet_info, "Inactive until clock sync. Set local time over USB.");
+}
+#endif
+
 static void on_face_quiet_sw(lv_event_t *e)
 {
     muse_settings_set_face_down_quiet(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -2480,6 +2617,13 @@ static void build_sleep_page(lv_obj_t *tile)
 #if !CONFIG_MUSE_SCREEN_ROTATION
     switch_row(list, "Lift to wake", muse_settings_lift_wake(), on_lift_sw);
 #endif
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+    switch_row(list, "Quiet hours", muse_settings_quiet_hours(), on_quiet_sw);
+    row(list, NULL, "Start hour", &s_quiet_from, on_quiet_hour, NULL);
+    row(list, NULL, "End hour", &s_quiet_to, on_quiet_hour, &s_quiet_to);
+    s_quiet_info = note(list, "");
+    tick_quiet_hours();
+#endif
     switch_row(list, "Face-down quiet", muse_settings_face_down_quiet(), on_face_quiet_sw);
     note(list, "Lift to wake: lift and tilt the screen toward you. "
                "Face-down quiet silences playback until you turn it back. "
@@ -2501,6 +2645,9 @@ static const char *sleep_name(int secs)
 
 static void tick_sleep(void)
 {
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+    tick_quiet_hours();
+#endif
     int cur = muse_settings_sleep_s();
     for (int i = 0; i < SLEEP_COUNT; i++) {
         set_text(s_sleep_checks[i], SLEEP_CHOICES[i] == cur ? LV_SYMBOL_OK : "");
@@ -2785,6 +2932,10 @@ static void on_about_fw(lv_event_t *e);
 
 #if CONFIG_MUSE_COMMUNITY_OTA
 static lv_obj_t *s_update_check, *s_update_confirm, *s_update_note;
+static void on_auto_check(lv_event_t *e)
+{
+    muse_settings_set_auto_check(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
 
 static void on_update(lv_event_t *e)
 {
@@ -2806,6 +2957,32 @@ static void tick_update(void)
 }
 #endif
 
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+static lv_obj_t *s_health_link, *s_health_rssi, *s_health_ram, *s_health_psram, *s_health_lift, *s_health_up;
+static void tick_health(void)
+{
+    char buf[48];
+    muse_wifi_status_t w;
+    muse_wifi_status(&w);
+    if (w.state == MUSE_WIFI_CONNECTED) snprintf(buf, sizeof(buf), "%d dBm", w.rssi);
+    else snprintf(buf, sizeof(buf), "Offline");
+    set_text(s_health_rssi, buf);
+    set_text(s_health_link, muse_link_state_name(muse_link_state()));
+    unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    snprintf(buf, sizeof(buf), "%u / %u KB", (unsigned)heap_caps_get_free_size(caps)/1024,
+             (unsigned)heap_caps_get_minimum_free_size(caps)/1024);
+    set_text(s_health_ram, buf);
+    snprintf(buf, sizeof(buf), "%u / %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM)/1024,
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM)/1024);
+    set_text(s_health_psram, buf);
+    snprintf(buf, sizeof(buf), "%u", muse_motion_wake_count());
+    set_text(s_health_lift, buf);
+    unsigned minutes = (unsigned)(esp_timer_get_time()/60000000);
+    snprintf(buf, sizeof(buf), "%uh %02um", minutes/60, minutes%60);
+    set_text(s_health_up, buf);
+}
+#endif
+
 static void build_about_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
@@ -2818,11 +2995,23 @@ static void build_about_page(lv_obj_t *tile)
     s_update_note = note(list, "");
     s_update_check = button(list, "Check for updates", COLOR_ACCENT, on_update, NULL);
     s_update_confirm = button(list, "Install and restart", COLOR_ACCENT, on_update, NULL);
+    switch_row(list, "Daily check", muse_settings_auto_check(), on_auto_check);
+    note(list, "Check while awake and idle on USB power. You choose when to install.");
     tick_update();
 #endif
     s_about_id = info_row(list, "ID");
     s_about_reset = info_row(list, "Last reset");
     s_about_note = note(list, about_hint());
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+    s_health_link = info_row(list, "Muse");
+    s_health_rssi = info_row(list, "Wi-Fi signal");
+    s_health_up = info_row(list, "Uptime");
+    s_health_lift = info_row(list, "Lift wakes");
+    s_health_ram = info_row(list, "RAM");
+    s_health_psram = info_row(list, "PSRAM");
+    note(list, "Memory shows free now and minimum since boot. See Battery for drain and sleep time.");
+    tick_health();
+#endif
     s_fw_taps = 0;
 }
 
@@ -2830,6 +3019,9 @@ static void tick_about(void)
 {
 #if CONFIG_MUSE_COMMUNITY_OTA
     tick_update();
+#endif
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+    tick_health();
 #endif
     set_text(s_about_model, muse_board->name);
     set_text(s_about_fw, esp_app_get_description()->version);
@@ -4105,7 +4297,11 @@ static void tick_home(void)
         }
     }
 #endif
+#if CONFIG_MUSE_COMMUNITY_OTA
+    set_text(s_home_about, muse_update_available() ? "Update available" : esp_app_get_description()->version);
+#else
     set_text(s_home_about, esp_app_get_description()->version);
+#endif
     if (s_home_wifi && w.state == MUSE_WIFI_CONNECTED) {
         set_text(s_about, w.ip);
     } else {
@@ -4197,6 +4393,9 @@ static void bench_action_pending(void)
 
 void muse_settings_ui_tick(bool visible)
 {
+#if CONFIG_MUSE_COMMUNITY_OTA
+    muse_update_poll();
+#endif
     static bool was_visible;
 #if LV_USE_SNAPSHOT
     if (visible) {
@@ -4213,7 +4412,10 @@ void muse_settings_ui_tick(bool visible)
     }
     if (!visible) {
 #if CONFIG_MUSE_LONG_NOTES
-        if (s_current && s_current == s_journal) muse_journal_leave();
+        if (!s_notes_visible && s_current && s_current == s_journal) {
+            s_menu_notes.confirm = 0;
+            muse_journal_leave();
+        }
 #endif
 #if MUSE_PHONE_PORTAL
         if (s_current && s_current == s_portal) muse_portal_cancel();
@@ -4246,7 +4448,7 @@ void muse_settings_ui_tick(bool visible)
         tick_sound();
 #if CONFIG_MUSE_LONG_NOTES
     } else if (s_current == s_journal) {
-        tick_journal();
+        tick_journal(&s_menu_notes);
 #endif
     } else if (s_current == s_sleep) {
         tick_sleep();

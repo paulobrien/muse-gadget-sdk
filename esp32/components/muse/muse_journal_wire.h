@@ -15,6 +15,48 @@ static inline unsigned journal_boundary(unsigned frames, unsigned part)
     return frames * part / journal_parts(frames);
 }
 
+/* Search +/-1.5 s around the balanced boundary for at least 200 ms of
+ * quiet. Preserve every sample and reserve enough capacity for the tail. */
+static inline unsigned journal_cut(const journal_store_t *j, unsigned part)
+{
+    unsigned center = journal_boundary(j->frames, part);
+    if (!part || part >= journal_parts(j->frames)) return center;
+    return (unsigned)((int)center + j->cuts[part-1]);
+}
+
+static inline bool journal_valid_cuts(const journal_store_t *j)
+{
+    unsigned prev = 0;
+    for (unsigned part = 1; part <= journal_parts(j->frames); ++part) {
+        unsigned next = journal_cut(j, part);
+        if (next <= prev || next > j->frames || next-prev > J_PART) return false;
+        prev = next;
+    }
+    return true;
+}
+
+static inline void journal_choose_cuts(journal_store_t *j, const uint8_t *quiet)
+{
+    unsigned prev = 0, parts = journal_parts(j->frames);
+    for (unsigned k = 1; k < parts; ++k) {
+        unsigned center = journal_boundary(j->frames, k);
+        /* Always allow the following part to return to its balanced end. */
+        unsigned next = journal_boundary(j->frames, k+1);
+        int shift = 0;
+        for (int n = 0; n <= J_SHIFT*2; ++n) {
+            int delta = n % 2 ? -(n+1)/2 : n/2;
+            int pos = (int)center + delta;
+            if (pos < 5 || pos + 5 > (int)j->frames || pos <= (int)prev ||
+                pos - (int)prev > J_PART || (int)next - pos > J_PART) continue;
+            int i = pos-5;
+            while (i < pos+5 && (quiet[i/8] & (1u << (i%8)))) ++i;
+            if (i == pos+5) { shift = delta; break; }
+        }
+        j->cuts[k-1] = (int8_t)shift;
+        prev = (unsigned)((int)center + shift);
+    }
+}
+
 static inline bool journal_id(const char *s, unsigned len, bool uuid)
 {
     if (!s || strlen(s) != len) return false;

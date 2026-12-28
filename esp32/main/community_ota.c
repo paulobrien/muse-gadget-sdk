@@ -22,6 +22,9 @@
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+#include "muse_daily.h"
+#include "muse_settings.h"
+#include "muse_passcode.h"
 #include "psa/crypto.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -40,6 +43,8 @@
  * offer, then publishes READY. No subsequent check can replace it in use. */
 static atomic_int phase;
 static atomic_uint percent;
+static atomic_bool available;
+static int64_t last_check;  /* LVGL task only. No recurring timers or wakeups. */
 static community_manifest_t offer;
 static int64_t expires;
 static char image_url[sizeof(COMMUNITY_BASE) + 68];
@@ -125,6 +130,7 @@ static void check_task(void *arg)
 {
     muse_update_state_t state = preflight(false);
     if (state == UPDATE_IDLE) state = fetch();
+    if (state == UPDATE_CURRENT || state == UPDATE_READY) atomic_store(&available, state == UPDATE_READY);
     atomic_store(&phase, state);
     vTaskDelete(NULL);
 }
@@ -143,9 +149,29 @@ bool muse_update_hold(void)
 void muse_update_check(void)
 {
     if (muse_update_hold() || muse_update_state() == UPDATE_CHECKING) return;
+    last_check = esp_timer_get_time();
     atomic_store(&phase, UPDATE_CHECKING);
     if (xTaskCreate(check_task, "release", 12288, NULL, 4, NULL) != pdPASS)
         atomic_store(&phase, UPDATE_FAILED);
+}
+
+bool muse_update_available(void)
+{
+    return atomic_load(&available);
+}
+
+void muse_update_poll(void)
+{
+    int64_t now = esp_timer_get_time();
+    muse_update_state_t state = muse_update_state();
+    if (state == UPDATE_READY && now >= expires) {
+        atomic_store(&phase, UPDATE_EXPIRED);
+        return;
+    }
+    if (muse_update_hold() || state == UPDATE_READY || state == UPDATE_CHECKING ||
+        !muse_settings_auto_check() || muse_passcode_locked()) return;
+    if (muse_daily_due(now, last_check, true, muse_state_power().usb, !muse_state_asleep()) &&
+        preflight(false) == UPDATE_IDLE) muse_update_check();
 }
 
 static void finished(const ota_event_t *event, void *user)
@@ -235,7 +261,7 @@ void muse_update_status(void)
 void muse_update_message(char *buf, size_t cap)
 {
     static const char *const messages[] = {
-        [UPDATE_IDLE] = "Manual Wi-Fi updates",
+        [UPDATE_IDLE] = "Wi-Fi updates",
         [UPDATE_CHECKING] = "Checking for updates...",
         [UPDATE_CURRENT] = "Up to date",
         [UPDATE_REBOOT] = "Verified. Restarting...",

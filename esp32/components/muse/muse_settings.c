@@ -80,12 +80,19 @@ static SemaphoreHandle_t s_lock;
 static atomic_bool s_voice_notes;
 #if CONFIG_MUSE_S3_CONVERSATION
 static atomic_bool s_conversation;
+#if CONFIG_MUSE_COMMUNITY_OTA
+static atomic_bool s_auto_check;
+#endif
 static atomic_bool s_greeting = true;
 #endif
 #if CONFIG_MUSE_MOTION_GESTURES
 #if CONFIG_MUSE_SCREEN_ROTATION
 static atomic_int s_rotation = MUSE_ROTATE_AUTO, s_upright = MUSE_DEFAULT_UPRIGHT;
 static atomic_bool s_lift_wake = true, s_face_down_quiet;
+#if CONFIG_MUSE_S3_CONVERSATION
+static atomic_bool s_quiet_hours;
+static atomic_uint s_quiet_start = 22, s_quiet_end = 7;
+#endif
 #else
 static atomic_bool s_lift_wake, s_face_down_quiet;
 #endif
@@ -204,6 +211,14 @@ esp_err_t muse_settings_init(void)
     }
 
     uint8_t b;
+#if CONFIG_MUSE_COMMUNITY_OTA
+    if (nvs_get_u8(s_nvs, "ota_daily", &b) == ESP_OK) atomic_store(&s_auto_check, b == 1);
+#endif
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+    if (nvs_get_u8(s_nvs, "q_hours", &b) == ESP_OK) atomic_store(&s_quiet_hours, b == 1);
+    if (nvs_get_u8(s_nvs, "q_start", &b) == ESP_OK && b < 24) atomic_store(&s_quiet_start, b);
+    if (nvs_get_u8(s_nvs, "q_end", &b) == ESP_OK && b < 24) atomic_store(&s_quiet_end, b);
+#endif
 #if CONFIG_MUSE_MOTION_GESTURES
     if (nvs_get_u8(s_nvs, "lift_wake", &b) == ESP_OK) atomic_store(&s_lift_wake, b != 0);
 #if CONFIG_MUSE_SCREEN_ROTATION
@@ -396,7 +411,34 @@ int muse_settings_text_size(void) { return s.text_size == TEXT_SIZE_UNSET ? s_te
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
 bool muse_settings_ble_on(void) { return s.ble_on; }
 bool muse_settings_voice_notes(void) { return atomic_load(&s_voice_notes); }
+#if CONFIG_MUSE_COMMUNITY_OTA
+bool muse_settings_auto_check(void) { return atomic_load(&s_auto_check); }
+void muse_settings_set_auto_check(bool on)
+{
+    save_u8("ota_daily", on);
+    atomic_store(&s_auto_check, on);
+}
+#endif
 #if CONFIG_MUSE_MOTION_GESTURES
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+bool muse_settings_quiet_hours(void) { return atomic_load(&s_quiet_hours); }
+unsigned muse_settings_quiet_hour(bool end)
+{
+    return end ? atomic_load(&s_quiet_end) : atomic_load(&s_quiet_start);
+}
+void muse_settings_set_quiet_hours(bool on)
+{
+    save_u8("q_hours", on);
+    atomic_store(&s_quiet_hours, on);
+}
+void muse_settings_step_quiet_hour(bool end)
+{
+    unsigned h = (muse_settings_quiet_hour(end) + 1) % 24;
+    if (h == muse_settings_quiet_hour(!end)) h = (h + 1) % 24;
+    save_u8(end ? "q_end" : "q_start", h);
+    atomic_store(end ? &s_quiet_end : &s_quiet_start, h);
+}
+#endif
 bool muse_settings_lift_wake(void) { return atomic_load(&s_lift_wake); }
 #if CONFIG_MUSE_SCREEN_ROTATION
 int muse_settings_rotation(void) { return atomic_load(&s_rotation); }

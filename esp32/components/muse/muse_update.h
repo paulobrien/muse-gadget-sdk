@@ -14,6 +14,8 @@ typedef enum {
 
 muse_update_state_t muse_update_state(void);
 void muse_update_check(void);
+void muse_update_poll(void);
+bool muse_update_available(void);
 void muse_update_install(void);
 void muse_update_status(void);
 void muse_update_message(char *buf, size_t cap);

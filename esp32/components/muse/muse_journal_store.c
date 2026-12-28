@@ -3,6 +3,8 @@
  * namespace and mg_queue both participate in the normal owner sweep. */
 #include "muse_journal_store.h"
 #include "muse_journal.h"
+#include "muse_journal_wire.h"
+#include <stddef.h>
 #include "muse_link.h"
 #include "secure_random.h"
 #include "esp_partition.h"
@@ -22,7 +24,10 @@
 typedef struct {
     uint32_t magic, frames, sent, pending, name;
     uint8_t key[32];
+    int8_t cuts[J_CUTS]; /* optional suffix, only for notes with shifted cuts */
 } meta_t;
+enum { LEGACY_META = 52 };
+_Static_assert(offsetof(meta_t, cuts) == LEGACY_META, "preserve legacy note metadata");
 typedef struct {
     uint32_t magic, name, index, count;
     uint8_t encrypted[J_SECTOR_FRAMES * J_PACKET + 16];
@@ -77,7 +82,9 @@ static bool blank(const uint8_t *p)
 
 static bool save(nvs_handle_t h, meta_t *m)
 {
-    return nvs_set_blob(h, "clip", m, sizeof(*m)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    size_t bytes = LEGACY_META;
+    for (unsigned k=0; k<J_CUTS; ++k) if (m->cuts[k]) bytes = sizeof(*m);
+    return nvs_set_blob(h, "clip", m, bytes) == ESP_OK && nvs_commit(h) == ESP_OK;
 }
 
 static bool session(nvs_handle_t h, char out[37], bool create)
@@ -104,9 +111,10 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h)
     s->part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x4d, "mg_queue");
     if (!s->part || s->part->size != PAGE * J_SECTORS || s->part->address != 0xe30000)
         return "Unsupported storage";
+    memset(&s->meta, 0, sizeof(s->meta));
     size_t n = sizeof(s->meta);
     esp_err_t e = nvs_get_blob(h, "clip", &s->meta, &n);
-    if (e != ESP_ERR_NVS_NOT_FOUND && (e != ESP_OK || n != sizeof(s->meta) ||
+    if (e != ESP_ERR_NVS_NOT_FOUND && (e != ESP_OK || (n != LEGACY_META && n != sizeof(s->meta)) ||
         s->meta.magic != MAGIC || s->meta.frames > J_MAX)) return IO_ERROR;
     bool owned = e == ESP_OK;
     bool end = false;
@@ -132,6 +140,10 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h)
     if (!owned) return NULL;
     if (s->meta.frames && s->meta.frames != j->frames) return "Incomplete storage";
     j->recovered = !s->meta.frames;
+    if (s->meta.frames) memcpy(j->cuts, s->meta.cuts, sizeof(j->cuts));
+    if (!journal_valid_cuts(j) || s->meta.sent > journal_parts(j->frames) ||
+        (s->meta.pending && (s->meta.pending > journal_parts(j->frames) ||
+                             s->meta.pending != s->meta.sent + 1))) return IO_ERROR;
     j->sent = s->meta.sent;
     j->uncertain = s->meta.pending;
     snprintf(j->name, sizeof(j->name), "%08lx", (unsigned long)s->meta.name);
@@ -175,6 +187,8 @@ static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsi
         return NULL;
     }
     case STORE_SEAL:
+        if (!journal_valid_cuts(j)) return IO_ERROR;
+        memcpy(m->cuts, j->cuts, sizeof(m->cuts));
         m->frames = j->frames;
         s->fresh = false;
         return save(h, m) ? NULL : IO_ERROR;
@@ -193,6 +207,7 @@ static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsi
     case STORE_ERASE:
         /* Erase backwards so a power cut leaves a recoverable prefix. */
         m->frames = m->pending = m->sent = 0;
+        memset(m->cuts, 0, sizeof(m->cuts));
         if (!save(h, m)) return IO_ERROR;
         while (s->next) {
             if (esp_partition_erase_range(s->part, PAGE * --s->next, PAGE) != ESP_OK) return IO_ERROR;

@@ -4,11 +4,13 @@
 #include <stdint.h>
 
 enum { J_PACKET = 25, J_HZ = 50, J_SECTOR_FRAMES = 160, J_SECTORS = 464,
-       J_MAX = J_SECTOR_FRAMES * J_SECTORS, J_PART = 40 * J_HZ };
+       J_MAX = J_SECTOR_FRAMES * J_SECTORS, J_PART = 40 * J_HZ,
+       J_CUTS = (J_MAX - 1) / J_PART, J_SHIFT = 75 };
 typedef struct {
     uint32_t frames, sent;
     bool uncertain, recovered;
     char session[37], name[9];
+    int8_t cuts[J_CUTS];
     uint8_t packets[J_SECTOR_FRAMES][J_PACKET];
 } journal_store_t;
 

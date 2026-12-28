@@ -110,6 +110,10 @@ void muse_settings_set_observer(muse_setting_cb_t cb);
  * (only the set-up state is read again, mg_ble_set_up_refresh). */
 void muse_settings_set_token_observer(void (*cb)(bool stored));
 
+#if CONFIG_MUSE_COMMUNITY_OTA
+bool muse_settings_auto_check(void);
+void muse_settings_set_auto_check(bool on);
+#endif
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */
 int muse_settings_mic_gain(void);       /* dB, 0..MUSE_MIC_GAIN_MAX */
@@ -123,6 +127,12 @@ int muse_settings_upright(void);
 void muse_settings_set_upright(int edge);
 #endif
 bool muse_settings_lift_wake(void);
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
+bool muse_settings_quiet_hours(void);
+unsigned muse_settings_quiet_hour(bool end);
+void muse_settings_set_quiet_hours(bool on);
+void muse_settings_step_quiet_hour(bool end);
+#endif
 bool muse_settings_face_down_quiet(void);
 void muse_settings_set_lift_wake(bool on);
 void muse_settings_set_face_down_quiet(bool on);
