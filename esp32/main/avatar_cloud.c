@@ -174,7 +174,7 @@ static bool identity(avatar_clip_refs_t *refs) {
 typedef struct {
     avatar_response_t *part[PARTS];
     unsigned size;
-    bool held;
+    bool held, preserve_idle;
 } clip_t;
 
 /* Keep showing the current frame, and give back the rest of the
@@ -182,7 +182,7 @@ typedef struct {
  * A timed-out yield also owns a hold, balanced by release_clip. */
 static bool clip_room(clip_t *clip) {
     if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=768*1024)return true;
-    if(clip->held)return false;
+    if(clip->held || clip->preserve_idle)return false;
     clip->held=true;
     return muse_avatar_motion_yield(true) && !stop(0) &&
            heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=768*1024;
@@ -304,7 +304,11 @@ static int exchange_pack(const char *url,const char *auth,clip_t *clip,unsigned 
     if(!clip && status==200) {
         state="install";
         writing=true;
-        if(install(c,len,expected))result=200;
+        /* The decoder may have resumed after a PUT. Hold it through
+         * the final allocation and atomic install, even on a cache hit. */
+        bool ready=muse_avatar_motion_yield(true);
+        if(ready && !stop(0) && install(c,len,expected))result=200;
+        muse_avatar_motion_yield(false);
         writing=false;
     }
 done:
@@ -331,6 +335,9 @@ static bool sync_pack(char *host,unsigned mask,unsigned cached) {
             if(stop(0) || muse_state_asleep())goto done;
             clip_t *clip=heap_caps_calloc(1,sizeof(*clip),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!clip)goto done;
+            /* Extra poses must not freeze a playing idle for a long download.
+             * They can be collected when the user visits another page. */
+            clip->preserve_idle=(cached&1u)!=0;
             snprintf(url,sizeof(url),"https://%.92s/v2/clip/%s/%u",host,hash,i);
             bool sent=download(clip,i,mask) && exchange_pack(url,auth,clip,mask,NULL)==204;
             release_clip(clip);
@@ -389,8 +396,9 @@ void avatar_cloud_tick(void) {
     if(generation!=atomic_load(&changes))return;
     if(ok) {state="installed";force=false;delay=60;retry=esp_timer_get_time()+900000000LL;}
     else {
-        state=stop(0)?"paused":"retry";
-        retry=esp_timer_get_time()+(int64_t)delay*1000000;
+        bool partial=(cached&1u)!=0;
+        state=stop(0)?"paused":partial?"partial":"retry";
+        retry=esp_timer_get_time()+(int64_t)(partial?900:delay)*1000000;
         delay=delay<900?delay*2:1800;
     }
 }
