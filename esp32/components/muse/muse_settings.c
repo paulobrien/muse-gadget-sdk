@@ -826,6 +826,19 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
  * muse_wakeword_init() after muse_settings_init(). Default off: listening is
  * an explicit opt-in. */
 #include "muse_wake_policy.h"
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL && CONFIG_MUSE_LONG_NOTES
+bool muse_settings_wake_calls(void)
+{
+    uint8_t b = 0;
+    return nvs_get_u8(s_nvs, "wake_call", &b) == ESP_OK && b == 1;
+}
+
+void muse_settings_set_wake_calls(bool on)
+{
+    save_u8("wake_call", on);
+}
+#endif
+
 static bool s_wakeword_loaded;
 static unsigned s_wakeword_mode;
 

@@ -100,6 +100,26 @@ static atomic_uint s_mode;      /* desired listening opt-in */
  * or kept. */
 static atomic_uint s_disables;
 static uint32_t s_arm_gen;           /* wake task only: s_disables when the wake was heard */
+/* Wake task only: s_disables as apply_requests() last found listening, read before s_mode, so a disable that lands
+ * after it (while the chunk is read and inferred) moves the generation past it. */
+static uint32_t s_listen_gen;
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL && CONFIG_MUSE_LONG_NOTES
+static atomic_bool s_call_action;
+
+bool muse_wakeword_calls(void)
+{
+    return atomic_load(&s_call_action);
+}
+
+void muse_wakeword_set_calls(bool on)
+{
+    if (atomic_exchange(&s_call_action, on) != on) {
+        atomic_fetch_add(&s_disables, 1);
+        muse_settings_set_wake_calls(on);
+        muse_state_nudge();
+    }
+}
+#endif
 static volatile bool s_playback;     /* desired: own-voice playback active */
 static volatile bool s_ptt_turn;     /* desired: physical PTT turn recording */
 static atomic_bool s_pending_down, s_pending_up;   /* physical, from muse_voice */
@@ -300,6 +320,28 @@ static void tick(const muse_wakeword_input_t *in)
         s_capture_chunks++;
     }
     if (before == MUSE_WW_IDLE && now == MUSE_WW_ARMED) {
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL
+#if CONFIG_MUSE_LONG_NOTES
+        if (muse_wakeword_calls())
+#endif
+        {
+            /* Muse speaks its replies in a call only: a voice note's reply is a caption in silence. So a wake asks for a
+             * hands-free call, and nothing is captured here. The ask carries the disable generation listening was on in
+             * for this chunk: muse_voice drops the call wherever it waits, or hangs it up, once listening is turned off
+             * since. Nothing falls back to a note: a locked gadget opens its keypad ("Unlock to call") and starts
+             * neither, and a disable already in asks for nothing. */
+            muse_wakeword_core_abort(&s_core);
+            if (!muse_wakeword_turn_wanted(s_listen_gen)) {
+                ESP_LOGI(TAG, "wake heard as listening was turned off: no call");
+            } else if (muse_input_call_wake(s_listen_gen)) {
+                ESP_LOGI(TAG, "wake heard (runner=%s), asking for a hands-free call", muse_wakeword_runner_kind());
+            } else {
+                ESP_LOGI(TAG, "wake heard (runner=%s), no call (locked, or the input queue is full)",
+                         muse_wakeword_runner_kind());
+            }
+            return;
+        }
+#endif
         ESP_LOGI(TAG, "wake heard (runner=%s), listening for speech", muse_wakeword_runner_kind());
         s_armed_us = esp_timer_get_time();
         s_arm_gen = atomic_load(&s_disables);
@@ -372,6 +414,7 @@ static void tick(const muse_wakeword_input_t *in)
  * those objects are mutated, so no other task can race them. */
 static void apply_requests(void)
 {
+    s_listen_gen = atomic_load(&s_disables);
     bool on = permitted();
     if (on != s_applied_enabled) {
         if (on) {
@@ -570,6 +613,9 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
     muse_wakeword_core_init(&s_core, &core_cfg);
 #if CONFIG_MUSE_LONG_NOTES
     atomic_store(&s_mode, muse_settings_wakeword_mode());
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL
+    atomic_store(&s_call_action, muse_settings_wake_calls());
+#endif
 #else
     atomic_store(&s_mode, muse_settings_wakeword_on() ? MUSE_WAKE_SCREEN : MUSE_WAKE_OFF);
 #endif

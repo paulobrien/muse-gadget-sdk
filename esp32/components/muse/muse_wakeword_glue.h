@@ -60,6 +60,10 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue);
 #include "muse_wake_policy.h"
 unsigned muse_wakeword_mode(void);
 void muse_wakeword_cycle(void);
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL
+bool muse_wakeword_calls(void);
+void muse_wakeword_set_calls(bool on);
+#endif
 #endif
 
 /* Tap hook: one chunk just read by muse_voice. Cheap and

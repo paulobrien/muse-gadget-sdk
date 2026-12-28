@@ -294,7 +294,7 @@ size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
 void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 static int late_replies;   /* 87, 88: one late reply waits at the start */
-bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90) && !late_replies++; }
+bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90 || scenario==352) && !late_replies++; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
 static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
@@ -330,12 +330,15 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     if (!ring_script) return 0;
     if (reply_step++<5) { for(size_t i=0;i<n;i++) p[i]=100; return n; }
     if (scenario==146) push(MUSE_PTT_DOWN);
-    else if (scenario>=87 && scenario<=90) {
+    else if ((scenario>=87 && scenario<=90) || scenario==352) {
         /* a call asked for mid-reply (88: of an older input epoch; 90: a press right after it); the reply would end
          * a while later */
         static int after_call;
         if (!after_call++) {
             muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch()-(scenario==88),.at_us=clock_us};
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+            if (scenario==352) { e.synthetic=true; e.disables=wanted_disables++; }
+#endif
             xQueueSend(&queue,&e,0);
             if (scenario==90) post(MUSE_PTT_DOWN,false);
         } else if (after_call > 20) hatch_end=MUSE_HATCH_EV_DONE;
@@ -461,6 +464,9 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     int64_t before=clock_us;
     reply_tick();   /* the reply's 20 ms on the speaker, unless held */
     ++frame; clock_us+=scenario==141?0:scenario==22?1000:20000; assert(frame<1200);
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    if((scenario==354 || scenario==355) && frame==8) wanted_disables++;
+#endif
     if (frame==1 && first_read_us) clock_us=before+first_read_us;
     if(scenario==141 && frame==2) push(MUSE_PTT_UP);
     if(scenario==217 && frame==7) { muse_voice_notes_forget(); ready=true; }   /* another account, then Muse in reach */
@@ -1496,6 +1502,48 @@ int main(int argc,char **argv) {
         terminate_task=true; terminate_after=40;
         if(!setjmp(finish)) voice_task(NULL);
         assert(starts==1 && !ptt_starts);
+        return 0;
+    }
+    if (scenario>=350 && scenario<=356) {
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+        /* A call the wake word asked for (muse_input_call_wake: synthetic, with the disable generation of its wake)
+         * never opens the mic once listening is turned off since, wherever it is: 350 still queued, 351 kept for the
+         * idle loop, 352 asked for mid-reply (no reply stops for it), 353 offline (the request is dropped), 354 running (hung up at once: no audio from that read on). 355: a call
+         * asked for any other way runs on when listening goes off; 356: a wake's call with listening on starts. */
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us,
+                              .synthetic=scenario!=355,.disables=wanted_disables};
+        if (scenario==352) {
+            ring_script=true;
+            terminate_task=true; terminate_after=60;
+            if(!setjmp(finish)) voice_task(NULL);
+            assert(!turn_cancels && !starts && !s_call_kept);
+            return 0;
+        }
+        if (scenario==351) {
+            assert(keep_call(&e) && s_call_kept);   /* kept while the voice task was busy */
+            wanted_disables++;                       /* then listening off, and on again */
+        } else {
+            if (scenario==353) { on_battery=true; ready=false; }   /* offline */
+            xQueueSend(&queue,&e,0);
+            if (scenario==350) wanted_disables++;   /* off before the voice task reads it */
+        }
+        terminate_task=true; terminate_after=60;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(!ptt_starts && !call_keypads && !s_call_kept);
+        if (scenario<=353) {
+            assert(!starts && !delivered);
+        } else {
+            assert(starts==1 && mic_at[5]);   /* live, the mic open */
+            if (scenario==354) {
+                for (int f=8; f<128; f++) assert(!mic_at[f]);   /* hung up at the read listening went off in */
+                assert(ends==1);
+            } else {
+                for (int f=8; f<16; f++) assert(mic_at[f]);   /* until the call's own end */
+            }
+        }
+#else
+        assert(0);
+#endif
         return 0;
     }
     if (scenario==95) {

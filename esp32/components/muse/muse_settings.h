@@ -160,6 +160,8 @@ void muse_settings_set_greeting(bool enabled);
 #endif
 void muse_settings_set_voice_notes(bool on);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
+bool muse_settings_wake_calls(void);
+void muse_settings_set_wake_calls(bool on);
 unsigned muse_settings_wakeword_mode(void);
 void muse_settings_set_wakeword_mode(unsigned mode);
 bool muse_settings_wakeword_on(void);   /* hands-free listening opt-in; default off */

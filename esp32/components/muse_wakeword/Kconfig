@@ -125,4 +125,32 @@ menu "Muse wake word"
             is the push-to-talk cap in muse_voice.c; a longer hands-free
             turn than a held button could record makes no sense.
 
+    config MUSE_WAKEWORD_STARTS_CALL
+        bool "A wake starts a live voice call instead of a voice note"
+        depends on MUSE_ENABLED && MUSE_REALTIME_VOICE && MUSE_WAKEWORD_ENABLE
+        default n
+        help
+            On long-notes builds this exposes Wake to call in Sound.
+            It stays off until the user explicitly turns it on.
+            Muse replies to a gadget in text: a voice note is answered by
+            captions, in silence, and only a live voice call is spoken. With
+            this on, saying "Hey Muse" asks for a hands-free call
+            (muse_input_call_wake()) in place of the voice note, so Muse
+            answers aloud. The mic is shut while Muse is audible, so you
+            take turns, and the call ends on a press, after the idle limit
+            (CONFIG_MUSE_REALTIME_VOICE_IDLE_S) or at the length limit
+            (CONFIG_MUSE_REALTIME_VOICE_MAX_S).
+
+            The wake word's guard changes: a voice note starts only once
+            speech follows the wake word, so a false trigger with nobody
+            speaking uploads nothing. A call starts at the wake itself and
+            streams the mic to Muse until it ends, so a false trigger
+            uploads audio until the idle limit in a quiet room, and up to
+            the length limit while speech keeps the call going. Turning
+            listening off drops a call a wake asked for that hasn't
+            started yet and hangs up one that has. A locked gadget starts
+            neither a call nor a note: the keypad opens with "Unlock to
+            call". Off, as on every board here, the wake word starts a
+            voice note as before.
+
 endmenu

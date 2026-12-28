@@ -3890,7 +3890,9 @@ void muse_input_wake(const char *why)
     }
 }
 
-bool muse_input_call(void)
+/* muse_input_call() and the wake word's muse_input_call_wake(): wake, whether the wake word's, and its disable
+ * generation. */
+static bool ask_call(bool wake, uint32_t disables)
 {
 #if CONFIG_MUSE_REALTIME_VOICE
     if (muse_passcode_locked_at_press()) {
@@ -3899,15 +3901,36 @@ bool muse_input_call(void)
         return false;
     }
     muse_input_event_t ev = { .type = MUSE_PTT_CALL, .epoch = muse_input_call_epoch(), .at_us = esp_timer_get_time() };
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    ev.synthetic = wake;
+    ev.disables = disables;
+#else
+    (void)wake;
+    (void)disables;
+#endif
     if (!s_queue || xQueueSend(s_queue, &ev, 0) != pdTRUE) {
         return false;
     }
     muse_input_wake("call");   /* a voice task resting on battery reads its queue once awake */
     return true;
 #else
+    (void)wake;
+    (void)disables;
     return false;   /* no live calls in this build */
 #endif
 }
+
+bool muse_input_call(void)
+{
+    return ask_call(false, 0);
+}
+
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+bool muse_input_call_wake(uint32_t disables)
+{
+    return ask_call(true, disables);
+}
+#endif
 
 void muse_input_keep_lit(const char *why)
 {

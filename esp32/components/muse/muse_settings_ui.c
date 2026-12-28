@@ -2101,6 +2101,13 @@ static void on_notes_sw(lv_event_t *e)
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Local opt-in, also reflected in the quick menu. */
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL && CONFIG_MUSE_LONG_NOTES
+static void on_wake_calls(lv_event_t *e)
+{
+    muse_wakeword_set_calls(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+#endif
+
 static void on_wake_sw(lv_event_t *e)
 {
 #if CONFIG_MUSE_LONG_NOTES
@@ -2452,7 +2459,12 @@ static void build_sound_page(lv_obj_t *tile)
 #if CONFIG_MUSE_LONG_NOTES
     row(list, NULL, "Hey Muse", &s_wake_sw, on_wake_sw, NULL);
     set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL
+    switch_row(list, "Wake to call", muse_wakeword_calls(), on_wake_calls);
+    note(list, "Off sends a short note after speech. On streams the mic to Muse immediately, even on a false wake. Press Talk to hang up.");
+#else
     note(list, "Tap to change. On Home, say Hey Muse, then speak. A pause sends your message.");
+#endif
     note(list, "Screen or USB also listens with the screen off while plugged in. Mute to pause.");
 #else
     s_wake_sw = switch_row(list, "Wake word", muse_wakeword_enabled(), on_wake_sw);
