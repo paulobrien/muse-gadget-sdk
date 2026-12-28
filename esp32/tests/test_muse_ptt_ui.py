@@ -143,6 +143,15 @@ class StopWatchPTT(unittest.TestCase):
                 result = subprocess.run([*command, '-lm', '-o', str(out)], capture_output=True, text=True)
                 if result.returncode:
                     raise AssertionError(result.stdout + result.stderr)
+                if kind == 'voice' and (board, realtime, ble) == (0, 1, 0):
+                    # The same board with software echo cancellation (CONFIG_MUSE_VOICE_SOFTWARE_AEC: the Watcher's
+                    # AEC build), its canceller faked.
+                    aec = stage / 'voice_aec'
+                    result = subprocess.run([*command, '-DCONFIG_MUSE_VOICE_SOFTWARE_AEC=1', '-lm', '-o', str(aec)],
+                                            capture_output=True, text=True)
+                    if result.returncode:
+                        raise AssertionError(result.stdout + result.stderr)
+                    cls.binaries[('voice_aec', board, realtime)] = aec
                 cls.binaries[(kind, board, realtime) + ((1,) if ble else ())] = out
                 if kind == 'input' and (board, realtime) == (1, 1):
                     # The same input, a test image (MUSE_NO_PERSON): injected input takes every person gate.
@@ -472,6 +481,24 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_hands_free_transcript_starts_speaking_before_audio(self):
         self.run_case('voice', 49)
+
+    def test_a_reply_holds_speaking_and_the_half_duplex_mic_through_its_pauses(self):
+        for board in (1, 0):
+            with self.subTest(board=board):
+                self.run_case('voice', 390, board=board)
+
+    def test_a_reply_whose_end_never_comes_lets_the_mic_open_after_its_quiet(self):
+        self.run_case('voice', 391)
+
+    def test_a_reply_tapped_away_is_over_at_its_flush(self):
+        self.run_case('voice', 392)
+
+    def test_the_capture_ring_is_the_mics_through_a_reply(self):
+        # Push-to-talk (a hold after the reply's words), full duplex on an echo-cancelled board, and software echo
+        # cancellation: the ring lit exactly on the passes whose audio went to Muse.
+        for kind, scenario, board in (('voice', 393, 1), ('voice', 394, 1), ('voice', 394, 0), ('voice_aec', 395, 0)):
+            with self.subTest(kind=kind, scenario=scenario, board=board):
+                self.run_case(kind, scenario, board=board)
 
     def test_hands_free_working_keeps_the_mic_open(self):
         self.run_case('voice', 149)

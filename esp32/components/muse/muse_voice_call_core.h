@@ -504,9 +504,10 @@ typedef struct {
     bool speaking;             /* the server heard speech start and no end yet */
     bool awaiting_caller;      /* settled at a boundary with work open; until a new turn */
     char speaking_item[MUSE_VC_TURN_ID_MAX];   /* the item speech started on ("" if unnamed) */
-    /* A caller turn for a new item opened and its reply hasn't finished: Muse
-     * is about to answer, not off working (hands-free WORKING waits, and one
-     * nothing-pending settlement keeps that turn). */
+    /* A caller turn for a new item opened and its reply hasn't finished (its
+     * response.done, or that turn's own settlement): Muse is about to answer,
+     * not off working (hands-free WORKING waits, and one nothing-pending
+     * settlement keeps that turn). */
     bool awaiting_reply;
     bool reply_kept;                            /* one settlement kept it already */
     char reply_item[MUSE_VC_TURN_ID_MAX];

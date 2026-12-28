@@ -142,6 +142,13 @@ void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *out);
 /* Live, and Muse still has a caller turn open; on a hands-free call also its
  * first reply is done and the server doesn't hear the caller talking. */
 bool muse_voice_call_working(void);
+/* Hands-free: Muse's reply is over. It finished it (its response.done, or its
+ * turn settled), no other response is open, every audible sample of it has
+ * gone to the speaker (keepalive silence behind it may still be queued) and
+ * every word to a caption page; the speaker's own lag and the last page's
+ * time on screen are the caller's to add. True before any reply; false
+ * outside a live hands-free call. */
+bool muse_voice_call_reply_done(void);
 
 /* Provided by the app: the Link node id ("gadget-xxxxxx", or the id stored at
  * an earlier setup, such as "homelink-xxxxxx") the call names as

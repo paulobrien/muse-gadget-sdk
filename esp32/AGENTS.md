@@ -950,7 +950,13 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   press once the note is with Muse, a recording, a call's tail) is kept and
   starts once that's done. During a call, asked during a phone's live call
   or 3 s after it, or in a build without live calls, it changes nothing.
-- Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
+- Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms;
+  on the full-UI boards, through the whole of its reply, the pauses between
+  its sentences included: from its first word or sound until Muse has
+  finished it (its `response.done`, or its turn settled), all of it has
+  played and the last caption page has had its time, or 3 s of that quiet if
+  no end comes. A barge-in's flush ends the reply at once. The call shows
+  SPEAKING for as long; the red mic ring follows the mic alone, on every call.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
   outputs at start-up. A full-UI board whose own audio path cancels the echo
   says so with `muse_board_t.echo_cancelled` (NULL on every board here): its
@@ -959,7 +965,7 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   of a reply that starts after 3 s of quiet (a shorter reply: until it has
   played), while the canceller converges (a barge-in's flush opens it at
   once; with the speaker off there's no echo, so it stays open), and the
-  call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
+  call shows SPEAKING through the reply. `muse_voice_set_duplex_gate(true)` (off by default) also
   attenuates the uplink by 30 dB while Muse talks unless a talker stands
   6 dB clear of the residue predicted from what played
   (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.

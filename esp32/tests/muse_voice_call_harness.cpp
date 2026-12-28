@@ -3330,6 +3330,156 @@ static void long_call_captions(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* The pages the session sends, one poll at a time, until the reply is over (or 8 s go by with none): their words,
+ * joined. */
+static std::string pages_until_shown(int64_t step_us = 400000)
+{
+    char text[MUSE_VOICE_CALL_PAGE_MAX + 1];
+    std::string shown, page;
+    for (int quiet = 0; quiet < 20;) {
+        poll(1, step_us);
+        muse_voice_call_ev_t ev = next_event(text, sizeof(text));
+        if (ev == MUSE_VOICE_CALL_EV_NONE) {
+            if (muse_voice_call_reply_done()) break;
+            ++quiet;
+            continue;
+        }
+        quiet = 0;
+        assert(ev == MUSE_VOICE_CALL_EV_REPLY);
+        if (!page.empty() && std::string(text).compare(0, page.size(), page) != 0) shown += page + " ";
+        page = text;
+    }
+    return shown + page;
+}
+
+/* A hands-free reply is over (muse_voice_call_reply_done) only once Muse has finished it, every sample of it has
+ * gone to the speaker and every word to a caption page: never on its response.done alone, which can come at once
+ * for a text-only reply or seconds ahead of the audio. */
+static void hands_free_reply_over(void)
+{
+    int64_t id = live_call();
+    assert(muse_voice_call_reply_done());   /* before any reply */
+    const std::string words = "one two three four five six seven eight nine ten eleven twelve thirteen";
+    line(id, ev_turn("s1", "i1"));
+    line(id, R"({"type":"response.created","response":{"id":"r1","submission_message_id":"s1"}})");
+    line(id, R"({"type":"response.output_audio_transcript.done","transcript":")" + words + R"("})");
+    line(id, R"({"type":"response.done","response":{"id":"r1","status":"completed"}})");
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_REPLY_START);
+    assert(!muse_voice_call_reply_done());   /* finished, but no word of it shown yet */
+    assert(pages_until_shown() == words);    /* over only once the last page has gone */
+    assert(muse_voice_call_reply_done());
+    /* Audio: finished at once, the speaker still has it. */
+    line(id, ev_turn("s2", "i2"));
+    line(id, R"({"type":"response.created","response":{"id":"r2","submission_message_id":"s2"}})");
+    for (int i = 0; i < 20; i++) line(id, cavd(9000));
+    line(id, R"({"type":"response.done","response":{"id":"r2","status":"completed"}})");
+    poll();
+    assert(!muse_voice_call_reply_done());
+    int16_t pcm[640];
+    bool flushed;
+    assert(muse_voice_call_read(pcm, 640, &flushed) == 640);
+    poll();
+    assert(!muse_voice_call_reply_done());   /* more of it queued */
+    read_all();
+    poll();
+    assert(muse_voice_call_reply_done());
+    /* The server's silent keepalive frames go on behind a reply all call long: 40 ms each, the speaker taking 20 ms
+     * a pass, they keep a backlog of silence that never empties. The reply is over once its last audible sample has
+     * gone to the speaker, the silence behind it still queued. */
+    line(id, ev_turn("s3", "i3"));
+    line(id, R"({"type":"response.created","response":{"id":"r3","submission_message_id":"s3"}})");
+    for (int i = 0; i < 4; i++) line(id, cavd(9000));   /* 160 ms of it */
+    line(id, R"({"type":"response.done","response":{"id":"r3","status":"completed"}})");
+    line(id, cavd(0));
+    line(id, cavd(0));   /* 80 ms of silence behind it */
+    poll();
+    assert(!muse_voice_call_reply_done());
+    int passes = 0;
+    for (; passes < 100 && !muse_voice_call_reply_done(); ++passes) {
+        if (passes % 2) line(id, cavd(0));   /* a keepalive frame every 40 ms */
+        assert(muse_voice_call_read(pcm, 320, &flushed) == 320);   /* 20 ms a pass: never empty */
+        poll(1, 20000);
+    }
+    assert(muse_voice_call_reply_done() && passes >= 8 && passes <= 10);   /* its 160 ms gone, no sooner */
+    assert(muse_voice_call_read(pcm, 320, &flushed) == 320 && muse_vc_peak(pcm, 320) < MUSE_VC_AUDIBLE_PEAK);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(!muse_voice_call_reply_done());   /* no call */
+}
+
+/* The awaited turn settles by name with nothing pending, and no response.done names its reply (none, or another
+ * response's): its reply is over all the same, the response it opened with it. */
+static void hands_free_reply_settled(void)
+{
+    int64_t id = live_call();
+    line(id, ev_speech("i1"));
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i1\"}");
+    line(id, ev_turn("s1", "i1"));
+    line(id, R"({"type":"response.output_audio_transcript.done","transcript":"Sure thing"})");
+    line(id, "{\"type\":\"hatch.voice.turn_settled\",\"event_id\":\"e\",\"response_message_id\":\"s1\","
+             "\"async_handoffs_pending\":0}");
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_REPLY_START);
+    assert(pages_until_shown() == "Sure thing");
+    assert(muse_voice_call_reply_done() && !muse_voice_call_working());
+    /* Its response created, a done for another one, then the turn settled: over too. */
+    line(id, ev_turn("s2", "i2"));
+    line(id, R"({"type":"response.created","response":{"id":"r2","submission_message_id":"s2"}})");
+    line(id, ev_done("rz"));
+    poll();
+    assert(!muse_voice_call_reply_done());
+    line(id, "{\"type\":\"hatch.voice.turn_settled\",\"event_id\":\"e\",\"response_message_id\":\"s2\","
+             "\"async_handoffs_pending\":0}");
+    poll();
+    assert(muse_voice_call_reply_done());
+    /* Older work's turn settling isn't the awaited one's. */
+    line(id, ev_turn("s3", "i3"));
+    line(id, ev_turn("s4", "i4"));
+    line(id, ev_settled("s3"));
+    poll();
+    assert(!muse_voice_call_reply_done());   /* s4's reply still awaited */
+    line(id, ev_settled("s4"));
+    poll();
+    assert(muse_voice_call_reply_done());
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* A device barge-in ends the reply here: cancelled and flushed, it's over (the open response and the turn's awaited
+ * reply with it) without waiting for the cancel's done; a new turn waits for its own reply again. */
+static void device_barge_in_reply_over(void)
+{
+    int64_t id = live_call();
+    line(id, ev_turn("s1", "i1"));
+    line(id, ev_created("resp_a"));
+    for (int i = 0; i < 10; i++) line(id, cavd_id(9000, "resp_a"));
+    poll();
+    assert(!muse_voice_call_reply_done());
+    size_t before = s_ops.size();
+    muse_voice_call_barge_in();
+    poll();
+    assert(cancels_since(before, id, "resp_a") == 1);
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    poll();
+    assert(muse_voice_call_reply_done());
+    line(id, ev_done("resp_a"));   /* the cancel's, late */
+    poll();
+    assert(muse_voice_call_reply_done());
+    line(id, ev_speech("i2"));
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i2\"}");
+    line(id, ev_turn("s2", "i2"));
+    poll();
+    assert(!muse_voice_call_reply_done());   /* the next turn's reply is awaited */
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* Text for the next words arrives behind 800 ms of already queued PCM.
  * A wall-clock delay or an audio packet arriving cannot release those words. */
 static void caption_waits_for_speaker(void)
@@ -3835,7 +3985,7 @@ int main(int argc, char **argv)
                                     saved_earlier_outlives_a_later_start,
                                     device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused,
                                     saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget,
-                                    quit_while_a_start_waits, device_barge_in_turn_then_stop, cleanup_account_changed };
+                                    quit_while_a_start_waits, device_barge_in_turn_then_stop, cleanup_account_changed, hands_free_reply_over, hands_free_reply_settled, device_barge_in_reply_over };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

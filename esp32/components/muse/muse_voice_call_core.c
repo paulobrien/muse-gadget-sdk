@@ -1579,9 +1579,10 @@ static void settle_all(muse_vc_turns_t *t, const char *keep)
     t->n_active = (uint8_t)kept;
 }
 
-/* Retires the named submission and the earlier ones for its item. An unnamed
- * or unknown settlement retires nothing. Returns true if anything settled. */
-static bool turn_settled(muse_vc_turns_t *t, const muse_vc_event_t *ev)
+/* Retires the named submission and the earlier ones for its item (into *item).
+ * An unnamed or unknown settlement retires nothing. Returns true if anything
+ * settled. */
+static bool turn_settled(muse_vc_turns_t *t, const muse_vc_event_t *ev, char item[MUSE_VC_TURN_ID_MAX])
 {
     char submission[MUSE_VC_TURN_ID_MAX];
     if (!take_id(ev->response_message_id, submission, sizeof(submission))) {
@@ -1597,8 +1598,7 @@ static bool turn_settled(muse_vc_turns_t *t, const muse_vc_event_t *ev)
     if (at < 0) {
         return false;
     }
-    char item[MUSE_VC_TURN_ID_MAX];
-    memcpy(item, t->active[at].item, sizeof(item));
+    memcpy(item, t->active[at].item, MUSE_VC_TURN_ID_MAX);
     int keep = 0;
     for (int i = 0; i < t->n_active; i++) {
         if (i <= at && !strcmp(t->active[i].item, item)) {
@@ -1699,12 +1699,22 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
         muse_vc_call_activity(c, now_us);
         return 0;
     }
-    case MUSE_VC_EV_TURN_SETTLED:
+    case MUSE_VC_EV_TURN_SETTLED: {
         if (settled_before(c->turns, ev)) {
             return 0;   /* a repeat: it can't retire newer turns or use up a kept one */
         }
-        if (turn_settled(c->turns, ev)) {
+        char settled[MUSE_VC_TURN_ID_MAX];
+        if (turn_settled(c->turns, ev, settled)) {
             muse_vc_call_activity(c, now_us);   /* a fresh idle window after it */
+            if (c->awaiting_reply && !strcmp(settled, c->reply_item)) {
+                /* The awaited turn itself settled: Muse is done with it, so
+                 * its reply is over, whether or not a response.done (or any
+                 * response) named it; its own response with it. */
+                c->awaiting_reply = false;
+                if (c->reply_response[0] && !strcmp(c->open_response, c->reply_response)) {
+                    c->open_response[0] = '\0';
+                }
+            }
         }
         if (ev->handoffs_open) {
             /* A boundary (a spoken approval prompt) with delegated work still
@@ -1733,6 +1743,7 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
             muse_vc_call_activity(c, now_us);
         }
         return 0;
+    }
     case MUSE_VC_EV_RESPONSE_CREATED: {
         char response[MUSE_VC_TURN_ID_MAX], submission[MUSE_VC_TURN_ID_MAX], item[MUSE_VC_TURN_ID_MAX];
         if (!take_id(ev->mapper_response_id, response, sizeof(response))) {
