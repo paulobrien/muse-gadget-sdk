@@ -184,6 +184,26 @@ static muse_glass_t *s_glass;
 static bool s_glass_visible;
 static int s_glass_meter_y;
 static atomic_uint s_glass_mode, s_glass_frames, s_glass_us;
+static atomic_uint s_glass_setup, s_glass_pixels, s_glass_flushes, s_glass_drawn, s_glass_slow, s_glass_draw_us;
+static unsigned s_glass_pending, s_glass_last, s_glass_start;
+static bool s_glass_sent;
+
+/* LVGL owns both callbacks. Count refreshes that actually submitted pixels
+ * for a new optical state. The last DMA transfer may still be in flight. */
+static void glass_refresh(lv_event_t *e)
+{
+    unsigned now = (unsigned)esp_timer_get_time();
+    if (lv_event_get_code(e) == LV_EVENT_REFR_START) {
+        s_glass_start = now;
+        s_glass_sent = false;
+    } else if (s_glass_sent && s_glass_pending != atomic_load(&s_glass_frames)) {
+        s_glass_pending = atomic_load(&s_glass_frames);
+        atomic_fetch_add(&s_glass_drawn, 1);
+        atomic_fetch_add(&s_glass_draw_us, now - s_glass_start);
+        if (s_glass_last && now - s_glass_last > 50000) atomic_fetch_add(&s_glass_slow, 1);
+        s_glass_last = now;
+    }
+}
 #else
 #define MUSE_GLASS 0
 #endif
@@ -365,6 +385,9 @@ static void on_flush_start(lv_event_t *e)
 #if MUSE_GLASS
     if (glass) {
         int64_t start = esp_timer_get_time();
+        s_glass_sent = true;
+        atomic_fetch_add(&s_glass_pixels, (unsigned)w * (a->y2 - a->y1 + 1));
+        atomic_fetch_add(&s_glass_flushes, 1);
         muse_glass_paint(s_glass, base, (int)stride, a->x1, a->y1, w, a->y2 - a->y1 + 1,
                          cf == LV_COLOR_FORMAT_RGB565_SWAPPED);
         atomic_fetch_add(&s_glass_us, (unsigned)(esp_timer_get_time() - start));
@@ -4948,8 +4971,14 @@ static void glass_wave_dirty(int y)
  * centre of the avatar just to change the reflections at the edges. */
 static void glass_dirty(const muse_glass_t *g)
 {
-    for (int band = 0; band < 10; ++band) {
-        int y0 = band * s_h / 10, y1 = (band + 1) * s_h / 10 - 1;
+    /* Tight bands on curved ends, a single span down each straight
+     * side. Leave room in LVGL's invalidation list for the rest of Home. */
+    static const uint16_t circle[] = {0, 38, 74, 132, 178, 288, 334, 392, 428, 466};
+    static const uint16_t panel[] = {0, 38, 58, 390, 410, 448};
+    const uint16_t *edges = s_w == s_h ? circle : panel;
+    int bands = s_w == s_h ? 9 : 5;
+    for (int band = 0; band < bands; ++band) {
+        int y0 = edges[band], y1 = edges[band+1] - 1;
         int lo = s_w, hi = 0;
         for (int y = y0; y <= y1; y++) {
             const glass_row_t *row = &g->rows[LV_MIN(y, s_h - 1 - y)];
@@ -4970,7 +4999,7 @@ static void glass_dirty(const muse_glass_t *g)
     }
 }
 
-static void glass_tick(void)
+static void glass_tick(bool timed)
 {
     muse_glass_t *g = s_glass;
     if (!g) return;
@@ -5007,31 +5036,45 @@ static void glass_tick(void)
                 level = (unsigned)(fmaxf(0.f, fminf(1.f, s_level)) * 255.f);
         }
     }
-    if (mode == g->mode && (mode == GLASS_OFF ||
-        now - g->ms < (mode == GLASS_HOME ? (muse_state_power().usb ? 144u : 480u) : 40u))) return;
-
-    if (!dark && muse_glass_wave(g->mode) && (mode != g->mode || wave_y != g->wave_y))
-        glass_wave_dirty(g->wave_y);
+    if (mode == g->mode && (mode == GLASS_OFF || !timed)) return;
     int x, y;
     muse_motion_xy(&x, &y);
     muse_xy_t tilt = muse_inverse_vector(x, y, muse_display_turn());
+    unsigned period = muse_glass_period(g, now, tilt.x, tilt.y, muse_state_power().usb);
+    if (mode == g->mode && now - g->ms < period) return;
+    unsigned begin = (unsigned)esp_timer_get_time();
+
+    if (!dark && muse_glass_wave(g->mode) && (mode != g->mode || wave_y != g->wave_y))
+        glass_wave_dirty(g->wave_y);
     muse_outfit_t pair = {0};
     if (muse_theme_mode() == MUSE_THEME_AUTO) pair = muse_theme_outfit();
     muse_glass_frame(g, mode, now, level, tilt.x, tilt.y, pair.main, pair.second, wave_y);
+    atomic_fetch_add(&s_glass_setup, (unsigned)esp_timer_get_time() - begin);
     atomic_store(&s_glass_mode, mode);
+    if (!mode) s_glass_last = 0;
     if (dark) return;
     glass_dirty(g);
     if (muse_glass_wave(mode)) glass_wave_dirty(wave_y);
     if (mode != GLASS_OFF) atomic_fetch_add(&s_glass_frames, 1);
+    lv_timer_ready(lv_display_get_refr_timer(lv_display_get_default()));
+}
+
+static void glass_timer(lv_timer_t *timer)
+{
+    (void)timer;
+    if (s_glass && s_glass->mode != GLASS_OFF) glass_tick(true);
 }
 #endif
 
 void muse_ui_glass_status(void)
 {
 #if MUSE_GLASS
-    printf("@glass {\"mode\":%u,\"frames\":%u,\"paint_us\":%u,\"bytes\":%u}\n",
+    printf("@glass {\"mode\":%u,\"frames\":%u,\"paint_us\":%u,\"bytes\":%u,"
+           "\"setup_us\":%u,\"px\":%u,\"flush\":%u,\"drawn\":%u,\"slow\":%u,\"draw_us\":%u}\n",
            atomic_load(&s_glass_mode), atomic_load(&s_glass_frames),
-           atomic_load(&s_glass_us), (unsigned)sizeof(muse_glass_t));
+           atomic_load(&s_glass_us), (unsigned)sizeof(muse_glass_t), atomic_load(&s_glass_setup),
+           atomic_load(&s_glass_pixels), atomic_load(&s_glass_flushes), atomic_load(&s_glass_drawn),
+           atomic_load(&s_glass_slow), atomic_load(&s_glass_draw_us));
 #else
     printf("@glass {\"enabled\":false}\n");
 #endif
@@ -5205,7 +5248,7 @@ static void frame_tick(lv_timer_t *timer)
     turn_dot_sync();
 #endif
 #if MUSE_GLASS
-    glass_tick();
+    glass_tick(false);
 #endif
 }
 
@@ -5309,6 +5352,13 @@ esp_err_t muse_ui_start(void)
     }
     build_overlays();
     s_frame_timer = lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
+#if MUSE_GLASS
+    if (s_glass) {
+        lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_START, NULL);
+        lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_READY, NULL);
+        lv_timer_create(glass_timer, 31, NULL);
+    }
+#endif
     lv_timer_create(mode_watch, MODE_WATCH_MS, NULL);
     muse_perf_start(disp, s_indev);
 #if CONFIG_MUSE_MIRROR

@@ -22,6 +22,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#if CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_state.h"
+#include "esp_check.h"
+static bool s_fast;
+#endif
 static i2c_master_dev_handle_t s_dev;
 
 static esp_err_t read_regs(uint8_t reg, uint8_t *data, size_t n)
@@ -59,6 +64,9 @@ esp_err_t muse_qmi8658_enable(i2c_master_bus_handle_t bus, bool enable)
     if (result != 0x80) return ESP_ERR_INVALID_RESPONSE;
     if ((err = write_reg(0x02, 0x40)) != ESP_OK) return err;
     if ((err = write_reg(0x03, 0x0d)) != ESP_OK) return err;
+#if CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
+    s_fast = false;
+#endif
     /* Disable data-ready interrupt routing: this version polls status. */
     return write_reg(0x08, 0x21);
 }
@@ -66,6 +74,18 @@ esp_err_t muse_qmi8658_enable(i2c_master_bus_handle_t bus, bool enable)
 esp_err_t muse_qmi8658_read(muse_motion_sample_t *out)
 {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
+#if CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
+    /* QMI8658A Table 21. Read the latest sample every 20 ms while awake.
+     * Switch only on a power transition, with the accelerometer stopped. */
+    bool fast = !muse_state_asleep();
+    if (fast != s_fast) {
+        ESP_RETURN_ON_ERROR(write_reg(0x08, 0), "imu", "pause");
+        ESP_RETURN_ON_ERROR(write_reg(0x03, fast ? 0x0c : 0x0d), "imu", "rate");
+        ESP_RETURN_ON_ERROR(write_reg(0x08, 0x21), "imu", "resume");
+        s_fast = fast;
+        return ESP_ERR_NOT_FINISHED;
+    }
+#endif
     uint8_t status, data[6];
     esp_err_t err = read_regs(0x2e, &status, 1);
     if (err != ESP_OK) return err;

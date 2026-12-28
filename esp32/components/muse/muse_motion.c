@@ -72,6 +72,9 @@ bool muse_motion_quiet(void) { return atomic_load(&s_quiet); }
 #endif
 uint32_t muse_motion_poll_ms(void)
 {
+#if CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
+    if (!muse_state_asleep()) return 20;
+#endif
 #if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
     if (atomic_load(&s_scheduled)) return muse_state_asleep() ? 250 : 100;
 #endif
