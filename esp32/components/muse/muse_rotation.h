@@ -6,6 +6,20 @@
 /* Clockwise quarter turns from logical UI to glass. Quarter turns are
  * allowed only on a square. Pixel rectangles have exclusive right/bottom. */
 enum { MUSE_ROTATE_AUTO = 4 };
+
+/* Turns sent to the panel are absolute. Fixed modes and button positions
+ * are relative to the enclosure with the two buttons on the right.
+ * On the 32 MB 1.75C that pose measures edge 2 and needs panel turn 1. */
+#if defined(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C) && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+enum { MUSE_PANEL_UPRIGHT = 1, MUSE_DEFAULT_UPRIGHT = 1 };
+#else
+enum { MUSE_PANEL_UPRIGHT = 0, MUSE_DEFAULT_UPRIGHT = 0 };
+#endif
+
+static inline unsigned muse_case_turn(unsigned panel_turn)
+{
+    return (panel_turn + 4 - MUSE_PANEL_UPRIGHT) % 4;
+}
 typedef struct { int x, y; } muse_xy_t;
 typedef struct { int x1, y1, x2, y2; } muse_rect_t;
 
@@ -80,6 +94,7 @@ static inline int muse_stable_edge(muse_tilt_t *s, int edge, uint32_t now)
 
 static inline int muse_target_turn(int edge, int upright, int mode, bool round_face)
 {
-    int q = mode == MUSE_ROTATE_AUTO ? (edge < 0 ? -1 : (edge - upright + 4) % 4) : mode;
+    int q = mode == MUSE_ROTATE_AUTO ? (edge < 0 ? -1 : (edge - upright + 4) % 4)
+                                     : (mode + MUSE_PANEL_UPRIGHT) % 4;
     return !round_face && (q & 1) ? -1 : q;
 }

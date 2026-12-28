@@ -940,6 +940,9 @@ static void worker_task(void *arg) {
             }
             continue;
         }
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+        avatar_cloud_settings((jobs & JOB_BINDING) || !s_have_binding);
+#endif
         if ((jobs & JOB_BINDING) || !s_have_binding) {
             uint8_t current[32];
             bool have = binding(current);

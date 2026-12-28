@@ -7,6 +7,7 @@
 #include "avatar_request.h"
 #include "config_store.h"
 #include "muse_avatar_motion.h"
+#include "muse_avatar.h"
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "noise_control.h"
@@ -29,6 +30,7 @@ static atomic_uint received, installed, changes;
 static atomic_int http;
 static atomic_bool writing;
 static unsigned generation;
+static bool seen; /* Worker-only marker for the current retry schedule. */
 static uint8_t source[32], owner[32];
 
 static void hex(char out[65],const uint8_t in[32]) {
@@ -54,16 +56,73 @@ static bool valid(const char *value) {
     const char *key=sub+n+sizeof(suffix)-1;
     return strlen(key)==64 && strspn(key,HEX)==64;
 }
+/* Keep the owner's existing record intact apart from the separator.
+ * A space means enabled (legacy format). A colon means paused, so an
+ * older build also fails closed. Only the avatar worker handles UI writes. */
+enum { UNKNOWN, UNSET, ENABLED, PAUSED, PAUSING, RESUMING, SAVE_FAILED };
+static atomic_int updates;
+static atomic_flag editing = ATOMIC_FLAG_INIT;
+
+static int read_service(char config[CONFIG_BYTES]) {
+    char binding[65];
+    if(!service_owner(binding))return UNKNOWN;
+    if(!config_get_str(STORE,config,CONFIG_BYTES) || strlen(config)<66 ||
+       memcmp(config,binding,64) || !valid(config+65))return UNSET;
+    return config[64]==' '?ENABLED:config[64]==':'?PAUSED:UNSET;
+}
+
+const char *muse_avatar_auto_updates(void) {
+    switch(atomic_load(&updates)) {
+    case ENABLED: return "On";
+    case PAUSED: return "Off";
+    case UNSET: return "USB setup";
+    case UNKNOWN: return "Waiting";
+    case SAVE_FAILED: return "Retry";
+    default: return "Saving";
+    }
+}
+
+void muse_avatar_toggle_updates(void) {
+    int before=atomic_load(&updates);
+    if(before!=ENABLED && before!=PAUSED && before!=SAVE_FAILED)return;
+    int next=before==ENABLED?PAUSING:before==PAUSED?RESUMING:UNKNOWN;
+    if(atomic_compare_exchange_strong(&updates,&before,next))muse_state_nudge();
+}
+
+void avatar_cloud_settings(bool recheck) {
+    int action=atomic_load(&updates);
+    if(!recheck && action!=UNKNOWN && action!=PAUSING && action!=RESUMING)return;
+    if(atomic_flag_test_and_set(&editing))return;
+    action=atomic_load(&updates);
+    char config[CONFIG_BYTES]={0};
+    int saved=read_service(config);
+    if((action==PAUSING && saved==ENABLED) || (action==RESUMING && saved==PAUSED)) {
+        config[64]=action==PAUSING?':':' ';
+        if(config_set_str(STORE,config)) {
+            saved=action==PAUSING?PAUSED:ENABLED;
+            state=saved==PAUSED?"paused":"queued";
+        } else saved=SAVE_FAILED;
+    }
+    memset(config,0,sizeof(config));
+    if(saved!=action)seen=false;
+    atomic_compare_exchange_strong(&updates,&action,saved);
+    atomic_flag_clear(&editing);
+}
+
 bool avatar_cloud_console(const char *line) {
     if(atomic_load(&writing) && !strncmp(line,"avatar.motion.",14)) {
         printf("@avatar_install busy\n");
         return true;
     }
     if(strncmp(line,"avatar.cloud",12))return false;
+    if(atomic_flag_test_and_set(&editing)) {
+        printf("@avatar_cloud {\"state\":\"busy\"}\n");
+        return true;
+    }
     bool ok=true;
     if(!strcmp(line,"avatar.cloud.off")) {
         ok=config_erase_key(STORE);
-        if(ok) {atomic_fetch_add(&changes,1); state="off";}
+        if(ok) {updates=UNSET;atomic_fetch_add(&changes,1); state="off";}
     } else if(!strcmp(line,"avatar.cloud.sync") || !strncmp(line,"avatar.cloud.set=",17)) {
         if(!strncmp(line,"avatar.cloud.set=",17)) {
             uint8_t a[32],b[32];
@@ -72,9 +131,11 @@ bool avatar_cloud_console(const char *line) {
             if(ok) {
                 snprintf(config,sizeof(config),"%s %s",binding,line+17);
                 ok=config_set_str(STORE,config);
+                if(ok)updates=ENABLED;
                 memset(config,0,sizeof(config));
             }
         }
+        if(updates==PAUSED || updates==PAUSING)ok=false;
         if(ok) {
             state="queued"; http=0; received=0; installed=0;
             atomic_fetch_add(&changes,1);
@@ -82,6 +143,7 @@ bool avatar_cloud_console(const char *line) {
             muse_avatar_refresh();
         }
     } else if(strcmp(line,"avatar.cloud"))ok=false;
+    atomic_flag_clear(&editing);
     printf("@avatar_cloud {\"state\":\"%s\",\"http\":%d,\"received\":%u,\"installed\":%u}\n",
            ok?atomic_load(&state):"rejected",atomic_load(&http),atomic_load(&received),atomic_load(&installed));
     return true;
@@ -90,7 +152,7 @@ static bool stop(uintptr_t unused) {
     (void)unused;
     uint8_t a[32],b[32];
     muse_mode_t mode=muse_state_mode(NULL);
-    return generation!=atomic_load(&changes) || !noise_ctrl_is_connected() || muse_voice_in_call() ||
+    return updates!=ENABLED || generation!=atomic_load(&changes) || !noise_ctrl_is_connected() || muse_voice_in_call() ||
         mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_THINKING ||
         !avatar_sync_motion_keys(a,b) || memcmp(a,source,32) || memcmp(b,owner,32);
 }
@@ -269,10 +331,15 @@ done:
     return ok;
 }
 void avatar_cloud_tick(void) {
-    static bool seen,force;
+    static bool force;
     static int64_t retry;
     static unsigned delay=60;
     uint8_t a[32],b[32];
+    if(updates!=ENABLED) {
+        seen=false;
+        if(updates==PAUSED)state="paused";
+        return;
+    }
     if(!avatar_sync_motion_keys(a,b))return;
     unsigned current=atomic_load(&changes);
     if(current!=generation) {generation=current;force=true;seen=false;}
@@ -282,15 +349,11 @@ void avatar_cloud_tick(void) {
     }
     if(esp_timer_get_time()<retry)return;
     retry=INT64_MAX;
-    char config[CONFIG_BYTES]={0},binding[65];
-    if(!service_owner(binding)) {
+    char config[CONFIG_BYTES]={0};
+    if(read_service(config)!=ENABLED || updates!=ENABLED) {
         retry=esp_timer_get_time()+15000000;
         state="waiting";
         return;
-    }
-    if(!config_get_str(STORE,config,sizeof(config)) || strlen(config)<66 ||
-       memcmp(config,binding,64) || config[64]!=' ' || !valid(config+65)) {
-        state="off";force=false;return;
     }
     const unsigned all=(1u<<MUSE_AVATAR_CLIPS)-1;
     unsigned cached=force?0:muse_avatar_motion_cached_coverage(source,owner);

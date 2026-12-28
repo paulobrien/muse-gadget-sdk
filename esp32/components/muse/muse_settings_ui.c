@@ -3748,6 +3748,13 @@ static void build_appearance(lv_obj_t *tile) {
 static const page_t APPEARANCE={&s_appearance,build_appearance,NULL};
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+static lv_obj_t *s_updates_value, *s_updates_row, *s_updates_help;
+static void on_avatar_updates(lv_event_t *e) {
+    (void)e;
+    if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) muse_avatar_toggle_updates();
+}
+#endif
 static void on_avatar_source(lv_event_t *e) {
     (void)e;
     muse_avatar_select(muse_avatar_source() == MUSE_AVATAR_PERSONAL ? MUSE_AVATAR_BUILTIN : MUSE_AVATAR_PERSONAL);
@@ -3757,6 +3764,17 @@ static void on_avatar_clear(lv_event_t *e) { (void)e; muse_avatar_clear(); }
 static void tick_avatar(void) {
     set_text(s_avatar_source, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
     set_text(s_avatar_status, muse_avatar_status());
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+    bool personal = muse_avatar_source() == MUSE_AVATAR_PERSONAL;
+    const char *value = personal ? muse_avatar_auto_updates() : "Off";
+    bool setup = !strcmp(value, "USB setup");
+    set_text(s_updates_value, value);
+    if (personal && !setup) lv_obj_remove_state(s_updates_row, LV_STATE_DISABLED);
+    else lv_obj_add_state(s_updates_row, LV_STATE_DISABLED);
+    set_text(s_updates_help, !personal ? "Select My Muse for animations." :
+             setup ? "Connect by USB to set up the animation service in the web flasher." :
+                     "Download new outfit animations automatically. Saved clips still play when off.");
+#endif
     if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
     else lv_obj_add_state(s_avatar_refresh, LV_STATE_DISABLED);
 }
@@ -3764,6 +3782,10 @@ static void build_avatar_page(lv_obj_t *tile) {
     lv_obj_t *list;
     s_avatar = page(tile, "AVATAR", true, &list);
     row(list, NULL, "Source", &s_avatar_source, on_avatar_source, NULL);
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+    s_updates_row = row(list, NULL, "Auto updates", &s_updates_value, on_avatar_updates, NULL);
+    s_updates_help = note(list, "");
+#endif
     s_avatar_status = info_row(list, "Status");
     s_avatar_refresh = row(list, LV_SYMBOL_REFRESH, "Refresh now", NULL, on_avatar_refresh, NULL);
     row(list, LV_SYMBOL_TRASH, "Clear saved avatar", NULL, on_avatar_clear, NULL);

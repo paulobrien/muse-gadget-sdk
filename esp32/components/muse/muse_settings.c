@@ -84,7 +84,7 @@ static atomic_bool s_greeting = true;
 #endif
 #if CONFIG_MUSE_MOTION_GESTURES
 #if CONFIG_MUSE_SCREEN_ROTATION
-static atomic_int s_rotation = MUSE_ROTATE_AUTO, s_upright;
+static atomic_int s_rotation = MUSE_ROTATE_AUTO, s_upright = MUSE_DEFAULT_UPRIGHT;
 static atomic_bool s_lift_wake = true, s_face_down_quiet;
 #else
 static atomic_bool s_lift_wake, s_face_down_quiet;
@@ -408,7 +408,9 @@ void muse_settings_set_rotation(int mode)
 }
 void muse_settings_set_upright(int edge)
 {
-    if (edge < 0 || edge > 3 || atomic_exchange(&s_upright, edge) == edge) return;
+    if (edge < 0 || edge > 3) return;
+    edge = (int)muse_case_turn(edge);
+    if (atomic_exchange(&s_upright, edge) == edge) return;
     save_u8("upright", edge);
 }
 #endif

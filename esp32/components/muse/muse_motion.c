@@ -37,7 +37,7 @@ static atomic_uint s_detection_ms;
 #if CONFIG_MUSE_SCREEN_ROTATION
 static muse_tilt_t s_tilt = { .edge = -1 };
 static atomic_int s_edge = -1;
-static atomic_uint s_turn;
+static atomic_uint s_turn = MUSE_PANEL_UPRIGHT;
 static bool s_gestures_asked, s_auto_asked;   /* each switch as last seen, for the retry after a fault */
 int muse_motion_edge(void) { return atomic_load(&s_edge); }
 unsigned muse_display_turn(void) { return atomic_load(&s_turn); }
