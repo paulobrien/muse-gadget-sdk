@@ -141,9 +141,16 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h)
     if (s->meta.frames && s->meta.frames != j->frames) return "Incomplete storage";
     j->recovered = !s->meta.frames;
     if (s->meta.frames) memcpy(j->cuts, s->meta.cuts, sizeof(j->cuts));
-    if (!journal_valid_cuts(j) || s->meta.sent > journal_parts(j->frames) ||
-        (s->meta.pending && (s->meta.pending > journal_parts(j->frames) ||
-                             s->meta.pending != s->meta.sent + 1))) return IO_ERROR;
+    unsigned total = journal_parts(j->frames);
+    unsigned pending = s->meta.pending;
+    if (!journal_valid_cuts(j) || s->meta.sent > total) return IO_ERROR;
+    if (pending == J_WHOLE) {
+        if (s->meta.sent || !total) return IO_ERROR;
+    } else if (pending && (pending > total || pending != s->meta.sent + 1)) {
+        return IO_ERROR;
+    }
+    /* A WAV upload already in progress keeps its original boundaries. */
+    j->whole = !s->meta.sent && (!pending || pending == J_WHOLE);
     j->sent = s->meta.sent;
     j->uncertain = s->meta.pending;
     snprintf(j->name, sizeof(j->name), "%08lx", (unsigned long)s->meta.name);
@@ -196,13 +203,15 @@ static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsi
         return arg < s->next && esp_partition_read(s->part, PAGE*arg, s->page, PAGE) == ESP_OK &&
                crypt_page(s, j, arg, 0, false) ? NULL : "Cannot read note";
     case STORE_SUBMIT:
-        if (arg != m->sent + 1) return IO_ERROR;
+        if (!j->frames || (m->pending && m->pending != arg)) return IO_ERROR;
+        if (arg == J_WHOLE ? (!j->whole || m->sent) :
+            (j->whole || arg != m->sent + 1 || arg > journal_parts(j->frames))) return IO_ERROR;
         m->pending = arg;
         return save(h, m) ? NULL : IO_ERROR;
     case STORE_ACK:
-        if (arg != m->pending || arg != m->sent + 1) return IO_ERROR;
+        if (!arg || arg != m->pending) return IO_ERROR;
         m->pending = 0;
-        m->sent = arg;
+        m->sent = arg == J_WHOLE ? journal_parts(j->frames) : arg;
         return save(h, m) ? NULL : IO_ERROR;
     case STORE_ERASE:
         /* Erase backwards so a power cut leaves a recoverable prefix. */

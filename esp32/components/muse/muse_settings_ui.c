@@ -2221,10 +2221,10 @@ static void tick_journal(notes_ui_t *ui)
             muse_state_poke();
         }
     } else if (!v.ready) main = "Check again";
-    else if (saved) main = v.uncertain ? "Retry part" : v.sent ? "Resume send" : "Send to Muse";
+    else if (saved) main = v.uncertain ? (v.parts == 1 ? "Retry send" : "Retry part") : v.sent ? "Resume send" : "Send to Muse";
     if (ui->confirm == J_SEND) {
         main = v.uncertain ? "Retry anyway" : "Confirm send";
-        msg = v.uncertain ? "May duplicate a part. Check Muse." : "Send for transcript and summary?";
+        msg = v.uncertain ? "May duplicate. Check Muse first." : "Send for transcript and summary?";
     }
     if (ui->confirm == J_DELETE) msg = "Delete the local copy?";
     int n = snprintf(status, sizeof(status), "%s\n%02u:%02u", msg, secs/60, secs%60);
@@ -2237,7 +2237,9 @@ static void tick_journal(notes_ui_t *ui)
     if (ui->timer) {
         char duration[24], hint[48];
         snprintf(duration, sizeof(duration), "%02u:%02u", secs/60, secs%60);
-        if (v.parts) snprintf(hint, sizeof(hint), "%u of %u parts sent", v.sent, v.parts);
+        if (v.parts == 1) snprintf(hint, sizeof(hint), "%s",
+            v.sent ? "Sent to Muse" : v.uncertain ? "Check Muse before retry" : "One voice note");
+        else if (v.parts) snprintf(hint, sizeof(hint), "%u of %u parts sent", v.sent, v.parts);
         else snprintf(hint, sizeof(hint), "Up to %02u:%02u on device", J_MAX/J_HZ/60, J_MAX/J_HZ%60);
         set_text(ui->timer, duration);
         set_text(ui->hint, hint);
@@ -2293,7 +2295,7 @@ static void build_journal(lv_obj_t *tile)
     ui->main = button(list, "Record", COLOR_ACCENT, on_journal, &ui->label);
     ui->play = button(list, "Play", COLOR_OK, on_journal, NULL);
     ui->delete_btn = button(list, "Delete", COLOR_WARN, on_journal, &ui->delete_text);
-    note(list, "One local note. Stop saves it. Send posts numbered parts to a separate Muse chat for a transcript and summary.");
+    note(list, "One local note. Stop saves it. Send posts the note to a separate Muse chat for a transcript and summary.");
     ui->confirm = 0;
     ui->blocked = false;
     muse_journal_request(J_CHECK);

@@ -3,6 +3,8 @@
  * storage and sender. No upload from boot, reconnect, Stop or playback. */
 #include "muse_journal.h"
 #include "muse_journal_wire.h"
+#include "muse_journal_ogg.h"
+#include <stdlib.h>
 #include "muse_chat_priv.h"
 #include "muse_audio.h"
 #include "muse_motion.h"
@@ -27,6 +29,7 @@ typedef struct {
     union { mg_opus_enc_t enc; mg_opus_dec_t dec; } codec;
     int16_t samples[320];
     uint8_t quiet[(J_MAX+7)/8];
+    uint8_t page[J_OGG_PAGE], group[J_HZ * J_PACKET];
     uint8_t raw[6144];
     char body[8192+8];
     size_t used;
@@ -142,10 +145,8 @@ static bool flush_audio(work_t *w, bool last)
     return muse_journal_chunk(w->body, n, NULL, last);
 }
 
-static bool push_audio(work_t *w)
+static bool push_bytes(work_t *w, const uint8_t *src, size_t left)
 {
-    const uint8_t *src = (const uint8_t *)w->samples;
-    size_t left = sizeof(w->samples);
     while (left) {
         size_t take = sizeof(w->raw) - w->used;
         if (take > left) take = left;
@@ -158,17 +159,60 @@ static bool push_audio(work_t *w)
     return true;
 }
 
+/* Stream the original 20 ms packets one page at a time. Never finish the
+ * JSON until the outbox records that a lost reply could mean delivery. */
+static const char *send_ogg(work_t *w, journal_view_t *v)
+{
+    journal_store_t *j = &w->note;
+    if (!muse_hatch_ready()) return "Connect Wi-Fi, then send";
+    if (!active()) return "Stopped. Note kept";
+    v->message = "Sending";
+    publish(v);
+    size_t n = journal_head(w->body, sizeof(w->body), muse_chat_node_id(),
+                            j->session, j->name, 1, 1, true);
+    if (!n || !muse_journal_chunk(w->body, n, j->session, false)) return "Cannot reach Muse";
+
+    uint32_t serial = (uint32_t)strtoul(j->name, NULL, 16);
+    unsigned pos = 0;
+    for (unsigned seq = 0; pos < j->frames; ++seq) {
+        if (!active()) return "Stopped. Note kept";
+        if (seq >= 2) {
+            for (unsigned i = 0; i < J_HZ && pos < j->frames; ++i, ++pos) {
+                if (!(pos % J_SECTOR_FRAMES)) {
+                    const char *err = journal_store(j, STORE_READ, pos / J_SECTOR_FRAMES);
+                    if (err) return err;
+                }
+                memcpy(w->group + i*J_PACKET, j->packets[pos % J_SECTOR_FRAMES], J_PACKET);
+            }
+        }
+        size_t size = journal_ogg_page(w->page, serial, seq, j->frames, w->group);
+        if (!size) return "Bad audio";
+        if (!push_bytes(w, w->page, size)) return "Transfer stopped";
+        v->position = pos;
+        publish(v);
+    }
+    if (!active()) return "Stopped. Note kept";
+    const char *err = journal_store(j, STORE_SUBMIT, J_WHOLE);
+    if (err) return err;
+    if (!active() || !flush_audio(w, true) || !muse_journal_ack() ||
+        journal_store(j, STORE_ACK, J_WHOLE)) return "Check Muse before retry";
+    return "Sent. See Muse for text";
+}
+
 static const char *deliver(work_t *w, journal_view_t *v, bool send)
 {
     journal_store_t *j = &w->note;
+    if (send && v->sent >= v->parts) return "Already sent";
+    if (send && j->whole) return send_ogg(w, v);
     if (!mg_opus_dec_init(&w->codec.dec)) return "Codec unavailable";
+    /* Only a partially submitted legacy note reaches the WAV sender. */
     if (send && !muse_hatch_ready()) return "Connect Wi-Fi, then send";
     if (!send && !muse_settings_speaker_on()) return "Enable speaker first";
 #ifdef ESP_PLATFORM
     if (!send && muse_motion_quiet()) return "Playback muted by quiet mode";
 #endif
     unsigned part = send ? j->sent : 0;
-    if (part >= v->parts) return "Already sent";
+    unsigned parts = journal_parts(j->frames);
     unsigned from = journal_cut(j, part);
     /* Decode from the start of the preceding sector for decoder warmup
      * when manually resuming. No old frames are sent again. */
@@ -176,12 +220,12 @@ static const char *deliver(work_t *w, journal_view_t *v, bool send)
     v->position = from;
     v->message = send ? "Sending" : "Playing";
     publish(v);
-    for (; part < v->parts; ++part) {
+    for (; part < parts; ++part) {
         unsigned end = journal_cut(j, part + 1);
         if (send) {
             if (!active()) return "Stopped. Note kept";
             size_t len = journal_head(w->body, sizeof(w->body), muse_chat_node_id(),
-                                      j->session, j->name, part+1, v->parts);
+                                      j->session, j->name, part+1, parts, false);
             if (!len || !muse_journal_chunk(w->body, len, j->session, false)) return "Cannot reach Muse";
             journal_wav(w->raw, end - from);
             w->used = 44;
@@ -196,7 +240,7 @@ static const char *deliver(work_t *w, journal_view_t *v, bool send)
                                w->samples, 320) != 320) return "Bad audio";
             if (i < from) continue;
             if (send) {
-                if (!push_audio(w)) return "Transfer stopped";
+                if (!push_bytes(w, (const uint8_t *)w->samples, sizeof(w->samples))) return "Transfer stopped";
             } else if (muse_audio_write(w->samples, 320) != ESP_OK) return "Playback stopped";
             if (!(i % 10)) {
                 v->position = i;
@@ -248,9 +292,11 @@ static const char *inspect_note(work_t *w, journal_view_t *v)
     v->ready = !err;
     if (err) return err;
     v->frames = j->frames;
-    v->parts = journal_parts(j->frames);
+    unsigned parts = journal_parts(j->frames);
+    bool complete = parts && j->sent == parts;
+    v->parts = (parts && j->whole) || complete ? 1 : parts;
     v->recovered = j->recovered;
-    v->sent = j->sent;
+    v->sent = complete ? 1 : j->sent;
     v->uncertain = j->uncertain;
     return NULL;
 }

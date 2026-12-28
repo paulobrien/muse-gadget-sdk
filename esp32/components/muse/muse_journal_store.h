@@ -8,11 +8,16 @@ enum { J_PACKET = 25, J_HZ = 50, J_SECTOR_FRAMES = 160, J_SECTORS = 464,
        J_CUTS = (J_MAX - 1) / J_PART, J_SHIFT = 75 };
 typedef struct {
     uint32_t frames, sent;
-    bool uncertain, recovered;
+    bool uncertain, recovered, whole;
     char session[37], name[9];
     int8_t cuts[J_CUTS];
     uint8_t packets[J_SECTOR_FRAMES][J_PACKET];
 } journal_store_t;
+
+/* Keep the original on-flash layout. A pending whole note cannot be
+ * mistaken for the first WAV on a retry or a downgrade. Confirmed notes
+ * still mark all legacy parts sent, so a rollback cannot send a suffix. */
+#define J_WHOLE UINT32_MAX
 
 typedef enum { STORE_CHECK, STORE_BEGIN, STORE_APPEND, STORE_SEAL, STORE_READ,
                STORE_SUBMIT, STORE_ACK, STORE_ERASE, STORE_PROBE } journal_op_t;
