@@ -99,19 +99,20 @@ constexpr uint64_t kMaxPlannedBytes = 256 * 1024;   /* per buffer; this model pl
 const char *kTag = "ww";
 #define WW_LOGE(...) ESP_LOGE(kTag, __VA_ARGS__)
 #define WW_LOGI(...) ESP_LOGI(kTag, __VA_ARGS__)
-/* Internal RAM when it can spare it, as the ESP-NN delegate decides for its
- * own buffers (the same 48 KB kept free for Wi-Fi, BLE and TLS), else PSRAM;
- * boards without PSRAM take internal RAM. */
-constexpr size_t kInternalReserve = 48 * 1024;
 void *ww_alloc(size_t bytes)
 {
     bytes = bytes ? bytes : 1;
     const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+#if !CONFIG_MUSE_LONG_NOTES
+    /* Prefer internal RAM where the board can spare it. The AMOLED
+     * decoder starts after the runner and needs this space for SIMD. */
+    constexpr size_t kInternalReserve = 48 * 1024;
     if (heap_caps_get_largest_free_block(internal) > bytes + kInternalReserve) {
         if (void *p = heap_caps_aligned_alloc(kAlign, bytes, internal)) {
             return p;
         }
     }
+#endif
     void *p = heap_caps_aligned_alloc(kAlign, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return p ? p : heap_caps_aligned_alloc(kAlign, bytes, internal);
 }
