@@ -252,13 +252,14 @@ static const muse_board_t s_board = {
     .width = BSP_LCD_H_RES,
     .height = BSP_LCD_V_RES,
     .round = false,
+    .corner_px = 56,   /* allow for the curved cover glass on the 368 x 448 panel */
     .touch = true,
     .diagonal_in = 1.8f,
     .talk_button = "boot",
     .aux_button = "pwr",
     /* Both buttons are on the right edge, placed as on the C6 board. */
-    .talk_hint = { LV_ALIGN_RIGHT_MID, -10, -124 },
-    .aux_hint = { LV_ALIGN_RIGHT_MID, -10, 126 },
+    .talk_hint = { LV_ALIGN_RIGHT_MID, -14, -122 },
+    .aux_hint = { LV_ALIGN_RIGHT_MID, -14, 122 },
     .frame_ms = 40,
     .init = init,
     .display_start = display_start,

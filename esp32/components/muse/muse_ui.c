@@ -149,13 +149,30 @@ static const char *TAG = "muse_ui";
 #define ART_BLANK_ROWS 3        /* Muse's art never reaches the grid's bottom rows */
 #define MINI_CELL_PX 2          /* Muse's grid cells over a reply that's read */
 #define ANSWER_MS 300           /* Muse making room for a reply, and back */
-#define SPEAKER_PX 64
-#define SPEAKER_GROW_PX 8       /* how much the speaker button swells while held */
-#define SPEAKER_TOUCH_PX 12     /* fingertip margin beyond the circle */
+/* Keep the compact badge's 76 px hit area clear of both side key hints. */
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#define COMPACT_BADGES 1
+#else
+#define COMPACT_BADGES 0
+#endif
+#define SPEAKER_PX (COMPACT_BADGES ? 56 : 64)
+#define SPEAKER_GROW_PX (COMPACT_BADGES ? 6 : 8)
+#define SPEAKER_TOUCH_PX (COMPACT_BADGES ? 10 : 12)
 #define SPEAKER_HOLD_MS 400     /* LVGL's long press */
 #define VOLUME_HINT_HOLD_MS 450
 #define VOLUME_HINT_FADE_MS 250
 
+/* A distinct gap between progress and the red capture outline. Use the
+ * same inner radius to lay out the captions and composite avatar strips. */
+#if CONFIG_MUSE_ENHANCED_UI && (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
+#define AMOLED_FACE 1
+#define ARC_INSET (COMPACT_BADGES ? 18 : 11)
+#define ARC_WIDTH 3
+#else
+#define AMOLED_FACE 0
+#define ARC_INSET 4
+#define ARC_WIDTH 6
+#endif
 #define COLOR_DIM 0x8b84a8
 #define COLOR_CAPTION 0xd8d2ff
 #define COLOR_RING_BG 0x140f22
@@ -266,6 +283,7 @@ static lv_obj_t *s_status;     /* Optional Status page before Home and Notes. */
  * (the v1.0 home), Notes, the face or home, Settings. */
 #define PAGE_DOTS 5
 static lv_obj_t *s_dots[PAGE_DOTS];
+static int s_dot_d;
 static int s_ndots;
 /* The v1.0 home: the reference layout on every full-layout touch
  * panel (muse_home.c). Compact and keys-only boards keep their faces. */
@@ -297,6 +315,7 @@ static void ring_fill(uint8_t *row, int x, int w, int a, int b, bool swapped)
 {
     if (a < x) a = x;
     if (b > x + w) b = x + w;
+    if (a >= b) return;   /* partial redraw outside this run */
     uint16_t px = swapped ? (uint16_t)(MUSE_MIC_RING_RGB565 >> 8 | (MUSE_MIC_RING_RGB565 & 0xFF) << 8)
                           : MUSE_MIC_RING_RGB565;
     uint16_t *p = (uint16_t *)(void *)row + (a - x), *e = (uint16_t *)(void *)row + (b - x);
@@ -1021,13 +1040,13 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
     int32_t w = lv_area_get_width(full);
     lv_color_format_t format = LV_COLOR_FORMAT_RGB565;
 #if MUSE_RING_BEHIND
-    /* The 360 px ring has a 6 px stroke. Only strips reaching its inner
+    /* Only strips reaching the progress ring's inner
      * edge need blending. Keep a small margin for rounding and antialiasing. */
     const int mid = (int)dsc->header.w / 2;
     const int cy = mid - s_muse_y;
     const int dx = LV_MAX(LV_ABS(full->x1 - mid), LV_ABS(full->x2 - mid));
     const int dy = LV_MAX(LV_ABS(y1 - cy), LV_ABS(y2 - cy));
-    const int inner = LV_MIN(s_w, s_h) / 2 - 13;
+    const int inner = LV_MIN(s_w, s_h) / 2 - ARC_INSET - ARC_WIDTH - 3;
     if (s_ring && dx * dx + dy * dy >= inner * inner) format = MUSE_STRIP_FORMAT;
 #endif
     lv_draw_buf_t *buf = lv_draw_buf_reshape(dsc->user_data, format, w, y2 - y1 + 1, LV_STRIDE_AUTO);
@@ -1662,12 +1681,12 @@ static void build_power_badge(lv_obj_t *face, int x, int y)
 
     /* Move the existing readout out of the connectivity row. */
     lv_obj_set_parent(s_power_lbl, badge);
-    lv_obj_set_style_text_font(s_power_lbl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(s_power_lbl, COMPACT_BADGES ? &lv_font_montserrat_16 : &lv_font_montserrat_20, 0);
     muse_theme_set_style_text_color(s_power_lbl, lv_color_hex(COLOR_CAPTION), 0);
     lv_obj_center(s_power_lbl);
     s_charge_icon = make_label(badge, &lv_font_montserrat_14, COLOR_APPROVAL);
     lv_label_set_text(s_charge_icon, LV_SYMBOL_CHARGE);
-    lv_obj_align(s_charge_icon, LV_ALIGN_CENTER, 0, 14);
+    lv_obj_align(s_charge_icon, LV_ALIGN_CENTER, 0, COMPACT_BADGES ? 11 : 14);
     lv_obj_add_flag(s_charge_icon, LV_OBJ_FLAG_HIDDEN);
 }
 #endif
@@ -1999,7 +2018,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
 #if CONFIG_MUSE_ENHANCED_UI
         build_power_badge(face, -spk_x, spk_y);
         /* Leave the pairing name between the two circles on a round face. */
-        if (muse_board->round) s_name_space = 2 * (-spk_x - spk_r - 4);
+        if (muse_board->round || AMOLED_FACE) s_name_space = 2 * (-spk_x - spk_r - 4);
 #endif
     }
 
@@ -2416,7 +2435,7 @@ static void build_screen(void)
         lv_obj_align(s_bar, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     } else if (!s_small) {
         /* Progress ring around the bezel. */
-        int d = (s_w < s_h ? s_w : s_h) - 8;
+        int d = (s_w < s_h ? s_w : s_h) - 2 * ARC_INSET;
         s_ring = lv_arc_create(face);
         lv_obj_set_size(s_ring, d, d);
         lv_obj_center(s_ring);
@@ -2426,9 +2445,9 @@ static void build_screen(void)
         lv_arc_set_value(s_ring, 0);
         lv_obj_remove_style(s_ring, NULL, LV_PART_KNOB);
         lv_obj_remove_flag(s_ring, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_arc_width(s_ring, 6, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(s_ring, ARC_WIDTH, LV_PART_MAIN);
         muse_theme_set_style_arc_color(s_ring, lv_color_hex(COLOR_RING_BG), LV_PART_MAIN);
-        lv_obj_set_style_arc_width(s_ring, 6, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_width(s_ring, ARC_WIDTH, LV_PART_INDICATOR);
         lv_obj_set_style_arc_rounded(s_ring, false, LV_PART_INDICATOR);
         lv_obj_add_event_cb(s_ring, on_ring_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
     }
@@ -2438,7 +2457,7 @@ static void build_screen(void)
      * lines as low as the ring leaves them room, the level meter, then Muse,
      * whose blank bottom rows can tuck in behind the meter.
      */
-    int ring_in = (s_w < s_h ? s_w : s_h) / 2 - 10;   /* the ring's inner edge */
+    int ring_in = (s_w < s_h ? s_w : s_h) / 2 - ARC_INSET - ARC_WIDTH;   /* the ring's inner edge */
     int cap_h = 2 * lv_font_get_line_height(&lv_font_unscii_16) + CAPTION_LINE_SPACE;
     int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
     if (muse_board->round) {
@@ -2523,7 +2542,7 @@ static void build_screen(void)
     /* Under the state, which a small screen draws in unscii-8 or, with accented
      * letters, the caption font's 16 px (update_status). */
     int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
-    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 88 : s_small ? 24 + state_h : 60 + s_dy);
+    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 88 : s_small ? 24 + state_h : (AMOLED_FACE ? 68 : 60) + s_dy);
     if (muse_board->rim_controls) {
         /* Safe chord below the round panel's top, not the full 466 px width. */
         lv_obj_set_size(s_state_lbl, 280, lv_font_get_line_height(&lv_font_unscii_16));
@@ -3212,6 +3231,7 @@ static void build_overlays(void)
     /* One indicator per tile, in column order. */
     muse_home_geom_t dg;
     muse_home_geom(s_w, s_h, muse_board->round, muse_board->corner_px, &dg);
+    s_dot_d = dg.dot_d;
     for (int i = 0; i < s_ndots; i++) {
         lv_obj_t *d = lv_obj_create(scr);
         lv_obj_remove_style_all(d);
@@ -3221,7 +3241,7 @@ static void build_overlays(void)
         muse_theme_set_style_bg_color(d, lv_color_hex(COLOR_DOT_OFF), 0);
         lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
         int dx = (int)lroundf((i - (s_ndots - 1) / 2.0f) * dg.dot_pitch);
-        lv_obj_set_pos(d, s_w / 2 + dx - dg.dot_d / 2, dg.dot_cy - dg.dot_d / 2);
+        lv_obj_align(d, LV_ALIGN_TOP_MID, dx, dg.dot_cy - dg.dot_d / 2);
         s_dots[i] = d;
     }
 
@@ -3574,6 +3594,9 @@ static void update_chrome(float now)
         int shown = dot * 2 + (page && subpage) + (locked ? 16 : 0) + (bench ? 32 : 0);
         if (shown != s_shown_page) {
             for (int i = 0; i < s_ndots; i++) {
+                if (AMOLED_FACE) {
+                    lv_obj_set_width(s_dots[i], s_dot_d + (i == dot ? 6 : 0));
+                }
                 muse_theme_set_style_bg_color(s_dots[i], lv_color_hex(i == dot ? COLOR_DOT_ON : COLOR_DOT_OFF), 0);
                 /* None on the Settings list either (the cards
                  * run to the bottom), nor on the locked face (its lock glyph
@@ -4115,7 +4138,20 @@ static void update_status(muse_mode_t mode, float now)
         const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
         lv_obj_set_style_text_font(s_state_lbl, font, 0);
         static bool s_label_cut;   /* sized for a server label: one line, cut with dots */
-        if ((server_text || s_label_cut) && !muse_board->rim_controls) {
+        if (AMOLED_FACE && !s_small && !s_home) {
+            /* Respect both badges even for translated call hints. Keep the
+             * upper chord free of text beyond the ring on round screens. */
+            int room = COMPACT_BADGES ? 172 : 212;
+            lv_point_t size;
+            lv_text_get_size(&size, shown, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (size.x > room) {
+                font = muse_lang_label_font(shown, &lv_font_montserrat_16);
+                lv_obj_set_style_text_font(s_state_lbl, font, 0);
+            }
+            lv_obj_set_style_text_align(s_state_lbl, LV_TEXT_ALIGN_CENTER, 0);
+            lv_label_set_long_mode(s_state_lbl, LV_LABEL_LONG_MODE_DOTS);
+            lv_obj_set_size(s_state_lbl, room, lv_font_get_line_height(font));
+        } else if ((server_text || s_label_cut) && !muse_board->rim_controls) {
             /* The server's label can be long: one line inside the ring (the
              * screen's width on a compact one), cut with dots, as tall as
              * this label's font, which follows its script. The round

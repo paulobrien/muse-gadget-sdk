@@ -205,6 +205,16 @@ static void scale_geometry(void)
     double a = muse_home_safe_half(s_list_top, m), b = muse_home_safe_half(s_list_top + s_row_h, m);
     int chord = (int)(2 * (a < b ? a : b));
     int list_w = pr(LIST_W_REF * k);
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    /* Flat sides leave room for complete labels and diagnostic values.
+     * The scroller starts below the curved top corners. */
+    list_w = w - 40;
+    s_value_w = 132;
+    s_row_h = 52;
+    s_pad = 16;
+    s_radius = 16;
+    s_gap = 10;
+#endif
     s_list_w = chord < list_w ? chord : list_w;
     /* The generated fonts have text only: the symbols in titles, rows and
      * values (back arrow, check marks, Wi-Fi, refresh, charge) come from
@@ -2216,7 +2226,7 @@ static void tick_journal(notes_ui_t *ui)
         main = v.uncertain ? "Retry anyway" : "Confirm send";
         msg = v.uncertain ? "May duplicate a part. Check Muse." : "Send for transcript and summary?";
     }
-    if (ui->confirm == J_DELETE) msg = "Remove local copy?";
+    if (ui->confirm == J_DELETE) msg = "Delete the local copy?";
     int n = snprintf(status, sizeof(status), "%s\n%02u:%02u", msg, secs/60, secs%60);
     if (n > 0 && n < (int)sizeof(status)) {
         if (v.parts)
@@ -2232,14 +2242,17 @@ static void tick_journal(notes_ui_t *ui)
         set_text(ui->timer, duration);
         set_text(ui->hint, hint);
         set_text(ui->status, msg);
-        unsigned total = v.frames && v.action != J_RECORD ? v.frames : J_MAX;
+        /* A resting bar shows space used. A running one tracks playback
+         * or delivery relative to the length of the saved note. */
+        bool running = v.action == J_PLAY || v.action == J_SEND;
+        unsigned total = v.frames && running ? v.frames : J_MAX;
         unsigned done = v.action ? v.position : v.frames;
         if (done > total) done = total;
         lv_obj_set_width(ui->fill, done ? 1 + (done * 251U / total) : 0);
         muse_theme_set_style_bg_color(ui->fill, lv_color_hex(v.action == J_RECORD ? COLOR_DANGER : COLOR_ACCENT), 0);
     } else set_text(ui->status, status);
     set_text(ui->label, main);
-    set_text(ui->delete_text, ui->confirm == J_DELETE ? "Confirm delete" : "Delete");
+    set_text(ui->delete_text, ui->confirm == J_DELETE ? "Delete now?" : "Delete");
     lv_obj_set_flag(ui->main, LV_OBJ_FLAG_HIDDEN, v.action == J_DELETE || v.action == J_CHECK ||
                     (!v.action && v.ready && saved && !can_send));
     lv_obj_set_flag(ui->play, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !v.frames);
@@ -2316,7 +2329,7 @@ static lv_obj_t *notes_key(lv_obj_t *tile, int w, int x, int y, const char *text
                            uint32_t color, lv_obj_t **out)
 {
     bool primary = x == 0;
-    lv_obj_t *b = notes_box(tile, w, primary ? 60 : 52, x, y, primary ? 0x432783 : COLOR_CARD);
+    lv_obj_t *b = notes_box(tile, w, primary ? 60 : 54, x, y, primary ? 0x51329a : COLOR_CARD);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
     muse_theme_set_style_bg_color(b, lv_color_hex(COLOR_CARD_PRESSED), LV_STATE_PRESSED);
     lv_obj_t *l = label(b, primary ? &lv_font_montserrat_20 : &lv_font_montserrat_16, color, text);
@@ -2337,10 +2350,10 @@ void muse_notes_tile_build(lv_obj_t *tile)
     lv_obj_t *track = notes_box(tile, 252, 6, 0, -84, COLOR_CARD_PRESSED);
     s_quick.fill = notes_box(track, 0, 6, 0, 0, COLOR_ACCENT);
     lv_obj_align(s_quick.fill, LV_ALIGN_LEFT_MID, 0, 0);
-    s_quick.status = notes_text(tile, "Checking storage", &lv_font_montserrat_16, COLOR_TEXT, -42, 312);
-    s_quick.main = notes_key(tile, 268, 0, 24, "Record", COLOR_TEXT, &s_quick.label);
-    s_quick.play = notes_key(tile, 136, -74, 94, "Play", COLOR_OK, NULL);
-    s_quick.delete_btn = notes_key(tile, 136, 74, 94, "Delete", COLOR_WARN, &s_quick.delete_text);
+    s_quick.status = notes_text(tile, "Checking storage", &lv_font_montserrat_16, COLOR_TEXT, -45, 308);
+    s_quick.main = notes_key(tile, 288, 0, 22, "Record", COLOR_TEXT, &s_quick.label);
+    s_quick.play = notes_key(tile, 138, -75, 93, "Play", COLOR_OK, NULL);
+    s_quick.delete_btn = notes_key(tile, 138, 75, 93, "Delete", COLOR_WARN, &s_quick.delete_text);
     s_quick.hint = notes_text(tile, "", &lv_font_montserrat_16, COLOR_DIM, 150, 264);
     tick_journal(&s_quick);
 }
@@ -2996,7 +3009,7 @@ static void build_about_page(lv_obj_t *tile)
     s_update_check = button(list, "Check for updates", COLOR_ACCENT, on_update, NULL);
     s_update_confirm = button(list, "Install and restart", COLOR_ACCENT, on_update, NULL);
     switch_row(list, "Daily check", muse_settings_auto_check(), on_auto_check);
-    note(list, "Check while awake and idle on USB power. You choose when to install.");
+    note(list, "Checks on USB power while awake and idle. You choose when to install.");
     tick_update();
 #endif
     s_about_id = info_row(list, "ID");
@@ -3009,7 +3022,7 @@ static void build_about_page(lv_obj_t *tile)
     s_health_lift = info_row(list, "Lift wakes");
     s_health_ram = info_row(list, "RAM");
     s_health_psram = info_row(list, "PSRAM");
-    note(list, "Memory shows free now and minimum since boot. See Battery for drain and sleep time.");
+    note(list, "Memory shows free now / lowest since boot. See Battery for sleep and drain.");
     tick_health();
 #endif
     s_fw_taps = 0;

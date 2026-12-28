@@ -15,6 +15,21 @@
  */
 
 #include "muse_mic_ring.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
+/* Leave a narrow black gutter inside the glass on the two AMOLED sizes.
+ * Keep the entire band reserved for the microphone privacy indicator. */
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#define MIC_GUTTER 4
+#define MIC_STROKE 4
+#elif CONFIG_MUSE_ENHANCED_UI && (CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
+#define MIC_GUTTER 3
+#define MIC_STROKE 5
+#else
+#define MIC_GUTTER 0
+#endif
 
 #include <math.h>
 #include <stdatomic.h>
@@ -26,21 +41,30 @@ static volatile int s_ring_corner;     /* a rectangle's visible corner radius (t
 static atomic_bool s_ring_on;
 static atomic_uint s_ring_gen;
 static void (*volatile s_ring_listener)(bool on);
-/* Each row's hole [i0, i1), worked out once per shape (PERFORMANCE.md: no
- * sqrt per row per frame): 2 x height int16, -1 = no hole (all ring). NULL
- * if it couldn't be allocated: computed per row instead. */
-static int16_t *s_rows;
+/* Cache both edges at setup. No square roots or extra draw tasks per frame. */
+typedef struct { int16_t left, right, hole_left, hole_right; } mic_span_t;
+static mic_span_t *s_rows;
 static void build_rows(void);
 
 int muse_mic_ring_width(int width, int height)
 {
+#ifdef MIC_STROKE
+    (void)width;
+    (void)height;
+    return MIC_GUTTER + MIC_STROKE;
+#else
     int s = width < height ? width : height;
     int w = (int)lroundf(s * 0.022f);
     return w < 2 ? 2 : w;
+#endif
 }
 
 void muse_mic_ring_init(int width, int height, bool round, int corner_px)
 {
+    if (height != s_ring_h) {
+        free(s_rows);
+        s_rows = NULL;
+    }
     s_ring_w = width;
     s_ring_h = height;
     s_ring_px = muse_mic_ring_width(width, height);
@@ -115,78 +139,50 @@ static bool ring_span(int y, int x0, int y0, int x1, int y1, int r, int *a, int 
     return true;
 }
 
-/*
- * The ring's outer edge is the whole screen rectangle: past the panel's
- * visible edge nothing shows, so no curve guess can leave a sliver of the
- * picture between the ring and the edge (the ESP-Mosaico's rounded corners
- * showed white where an 80 px arc missed theirs). Only the inner edge
- * follows the visible shape, inset by the ring's width: a circle on a round
- * panel, a rectangle with the visible corner radius less the width on a
- * rectangular one, so the ring looks as wide all the way round.
- */
-static bool row_compute(int y, int *o0, int *o1, int *i0, int *i1);
+/* Inset both outlines concentrically. Other boards still paint right
+ * through the invisible corners of the panel, as before. */
+static bool outline(int y, int inset, int *left, int *right)
+{
+    if (s_ring_round) {
+        int s = s_ring_w < s_ring_h ? s_ring_w : s_ring_h;
+        int x0 = (s_ring_w - s) / 2, y0 = (s_ring_h - s) / 2, r = s / 2 - inset;
+        return r > 0 && ring_span(y, x0 + inset, y0 + inset, x0 + s - inset, y0 + s - inset, r, left, right);
+    }
+    int r = s_ring_corner > inset ? s_ring_corner - inset : 0;
+    return ring_span(y, inset, inset, s_ring_w - inset, s_ring_h - inset, r, left, right);
+}
+
+static bool row_compute(int y, int *o0, int *o1, int *i0, int *i1)
+{
+    *o0 = 0;
+    *o1 = s_ring_w;
+    if (MIC_GUTTER && !outline(y, MIC_GUTTER, o0, o1)) return false;
+    if (!outline(y, s_ring_px, i0, i1)) *i0 = *i1 = *o1;
+    return true;
+}
 
 static void build_rows(void)
 {
-    if (s_ring_h <= 0) {
-        return;
-    }
-    if (!s_rows) {
-        s_rows = malloc(sizeof(int16_t) * 2 * (size_t)s_ring_h);
-        if (!s_rows) {
-            return;
-        }
-    }
+    if (s_ring_h <= 0) return;
+    if (!s_rows) s_rows = malloc(sizeof(*s_rows) * (size_t)s_ring_h);
+    if (!s_rows) return;
     for (int y = 0; y < s_ring_h; y++) {
-        int o0, o1, i0 = 0, i1 = 0;
-        if (!row_compute(y, &o0, &o1, &i0, &i1) || i0 >= i1) {
-            s_rows[2 * y] = s_rows[2 * y + 1] = -1;
-        } else {
-            s_rows[2 * y] = (int16_t)i0;
-            s_rows[2 * y + 1] = (int16_t)i1;
-        }
+        int l, r, a, b;
+        s_rows[y] = row_compute(y, &l, &r, &a, &b)
+                  ? (mic_span_t){l, r, a, b} : (mic_span_t){0};
     }
 }
 
 bool muse_mic_ring_row(int y, int *o0, int *o1, int *i0, int *i1)
 {
-    if (s_ring_px <= 0 || y < 0 || y >= s_ring_h) {
-        return false;
-    }
-    if (!s_rows) {
-        return row_compute(y, o0, o1, i0, i1);
-    }
-    *o0 = 0;
-    *o1 = s_ring_w;
-    if (s_rows[2 * y] < 0) {
-        *i0 = *i1 = *o1;   /* all ring */
-    } else {
-        *i0 = s_rows[2 * y];
-        *i1 = s_rows[2 * y + 1];
-    }
-    return true;
-}
-
-static bool row_compute(int y, int *o0, int *o1, int *i0, int *i1)
-{
-    if (s_ring_px <= 0 || y < 0 || y >= s_ring_h) {
-        return false;
-    }
-    *o0 = 0;
-    *o1 = s_ring_w;
-    int s = s_ring_w < s_ring_h ? s_ring_w : s_ring_h;
-    bool hole;
-    if (s_ring_round) {
-        int x0 = (s_ring_w - s) / 2, y0 = (s_ring_h - s) / 2, r = s / 2 - s_ring_px;
-        hole = r > 0 && ring_span(y, x0 + s_ring_px, y0 + s_ring_px, x0 + s - s_ring_px, y0 + s - s_ring_px, r, i0, i1);
-    } else {
-        int r = s_ring_corner > s_ring_px ? s_ring_corner - s_ring_px : 0;
-        hole = ring_span(y, s_ring_px, s_ring_px, s_ring_w - s_ring_px, s_ring_h - s_ring_px, r, i0, i1);
-    }
-    if (!hole) {
-        *i0 = *i1 = *o1;   /* all ring */
-    }
-    return true;
+    if (s_ring_px <= 0 || y < 0 || y >= s_ring_h) return false;
+    if (!s_rows) return row_compute(y, o0, o1, i0, i1);
+    mic_span_t span = s_rows[y];
+    *o0 = span.left;
+    *o1 = span.right;
+    *i0 = span.hole_left;
+    *i1 = span.hole_right;
+    return *o0 < *o1;
 }
 
 static void ring_paint(uint8_t *row, int x, int w, int a, int b)
@@ -197,6 +193,7 @@ static void ring_paint(uint8_t *row, int x, int w, int a, int b)
     if (b > x + w) {
         b = x + w;
     }
+    if (a >= b) return;
     /* The panel's byte order (big-endian), two bytes at a time. */
     const uint8_t be[2] = { MUSE_MIC_RING_RGB565 >> 8, MUSE_MIC_RING_RGB565 & 0xFF };
     uint16_t px;
