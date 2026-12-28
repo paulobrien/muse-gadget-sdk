@@ -80,8 +80,9 @@ uint32_t muse_outfit_map(muse_outfit_t pair, uint32_t legacy)
     case 0x1d1733: return mix(0, main, 21);
     case 0x140f22: return mix(0, main, 16);
     case 0x1a1530: case 0x201a35: case 0x171321: case 0x211a32:
-        return mix(0x111116, main, 15);
-    case 0x2e2552: case 0x2a2345: return mix(0x111116, main, 24);
+        return mix(0x111116, main, 11);
+    /* Leave room for the dimmest blue ink after RGB565 quantisation. */
+    case 0x2e2552: case 0x2a2345: return mix(0x111116, main, 19);
     case 0x3a3358: case 0x3a3052: return mix(0x111116, main, 29);
     default: return legacy;
     }
