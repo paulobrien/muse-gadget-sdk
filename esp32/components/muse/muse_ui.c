@@ -1755,7 +1755,7 @@ static const char *live_caption_tail(const char *text, const answer_layout_t *la
 }
 
 /* Switches to answer layout `which`, or back to the usual one for -1. */
-static void set_answer(int which)
+static void set_answer(int which, int face_y)
 {
     const answer_layout_t *was = s_answer >= 0 ? &s_answers[s_answer] : NULL;
     const answer_layout_t *l = which >= 0 ? &s_answers[which] : NULL;
@@ -1788,7 +1788,7 @@ static void set_answer(int which)
         lv_obj_align(s_reply_lbl, LV_ALIGN_CENTER, 0, l->top + l->h / 2);
         lv_obj_set_style_text_align(s_reply_lbl, l->align, 0);
     }
-    move_muse(l ? l->px : s_canvas_px, l ? l->y : s_big_y);
+    move_muse(l ? l->px : s_canvas_px, l ? l->y : face_y);
 }
 
 /* Whether a reply `w` px wide fits across the screen `y` px from the centre. */
@@ -2488,7 +2488,7 @@ static void build_screen(void)
     s_canvas = lv_image_create(face);
     lv_image_set_src(s_canvas, &s_muse_src);
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
-    s_muse_y = s_big_y;
+    s_muse_y = s_to_y = s_big_y;
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
 #if CONFIG_MUSE_TAP_TO_INTERRUPT
     lv_obj_add_event_cb(s_canvas, on_interrupt_touch, LV_EVENT_ALL, NULL);
@@ -4304,8 +4304,20 @@ static void update_status(muse_mode_t mode, float now)
         }
 #endif
     }
+    /* The round face reserves a meter and two caption rows. Give back
+     * 16 px only at rest. Follow the animation target rather than its
+     * current position so each transition runs exactly once. */
+    int face_y = s_big_y;
+#if AMOLED_FACE && (CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
+    if (!s_home && mode == MUSE_MODE_IDLE && !shown[0] && !muse_voice_in_call()) {
+        face_y += 16;
+    }
+    if (!s_home && answer < 0 && s_answer < 0 && face_y != s_to_y) {
+        move_muse(s_canvas_px, face_y);
+    }
+#endif
     if (answer != s_answer || relaid) {
-        set_answer(answer);
+        set_answer(answer, face_y);
         fresh = true;   /* the caption moves between labels */
     }
     if (fresh) {
