@@ -43,7 +43,23 @@
 static int s_cols;
 #endif
 
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_UI_THEME && CONFIG_MUSE_OUTFIT_COLORS && CONFIG_MUSE_LONG_NOTES && \
+    CONFIG_MUSE_SCREEN_ROTATION && CONFIG_MUSE_MOTION_GESTURES && \
+    (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C)
+#define PANEL_EDGE 1
+#include "muse_glass_panel.h"
+#include "muse_glass_edge.h"
+#include "muse_state.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#else
+#define PANEL_EDGE 0
+#endif
+
 typedef struct {
+#if PANEL_EDGE
+    unsigned epoch;
+#endif
     const uint8_t *data;   /* NULL: run s_call instead */
     int x1, y1, x2, y2;
     uint32_t gen;          /* LVGL's band count when queued (s_band_gen) */
@@ -293,6 +309,128 @@ static bool wire_idle(int held)
     return true;
 }
 
+#if PANEL_EDGE
+/* A clock on the existing LCD task. This is the only task that drives
+ * SPI or reads/writes the clean pixels. LVGL can continue decoding and
+ * drawing Molly while an edge window is on the wire. */
+static glass_edge_t *s_edge;
+static atomic_uint edge_epoch, edge_mode, edge_primary, edge_secondary, edge_level;
+static atomic_uint edge_updates, edge_time, edge_slow, edge_max, edge_error, edge_missing;
+static unsigned edge_generation, edge_due, edge_last, edge_min, edge_session;
+static bool edge_enabled;
+
+void muse_edge_init(int w,int h,int radius)
+{
+    glass_edge_t *e=heap_caps_calloc(1,sizeof(*e),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!glass_edge_init(e,w,h,radius)) {
+        heap_caps_free(e);
+        return;
+    }
+    s_edge=e; /* published by the first nonzero epoch */
+}
+
+bool muse_edge_mode(glass_mode_t mode,unsigned level,uint32_t primary,uint32_t secondary)
+{
+    if(!s_edge) return false;
+    bool draw=mode==GLASS_HOME || mode==GLASS_BUSY || mode==GLASS_REPLY;
+    if(!draw) {
+        atomic_store(&edge_epoch,0);
+        edge_enabled=false;
+        return false;
+    }
+    atomic_store(&edge_primary,primary);
+    atomic_store(&edge_secondary,secondary);
+    atomic_store(&edge_level,level);
+    atomic_store(&edge_mode,mode);
+    if(!edge_enabled) {
+        edge_enabled=true;
+        if(!++edge_generation) ++edge_generation;
+        atomic_store(&edge_epoch,edge_generation);
+    }
+    return true;
+}
+
+void muse_edge_status(void)
+{
+    printf(",\"edge\":%u,\"edge_us\":%u,\"late\":%u,\"worst_us\":%u,\"miss\":%u,\"fault\":%u,\"cache\":%u",
+           atomic_load(&edge_updates),atomic_load(&edge_time),atomic_load(&edge_slow),
+           atomic_load(&edge_max),atomic_load(&edge_missing),atomic_load(&edge_error),
+           s_edge?(unsigned)sizeof(*s_edge):0);
+}
+
+/* Do not touch LVGL's band counter. Only enter with both DMA buffers
+ * returned, and finish the last transaction before taking a queued job. */
+static bool edge_send(glass_edge_t *e,int *k)
+{
+    for(int i=0;i<e->count;i++) {
+        const glass_window_t *w=e->win+i;
+        int rows=(s_chunk_bytes/(2*w->w))&~1;
+        if(rows<2) return false;
+        for(int j=0;j<w->h;j+=rows) {
+            int n=rows<w->h-j?rows:w->h-j;
+            if(!take_chunk("reflection",0)) return false;
+            uint16_t *dst=(uint16_t *)s_chunk[*k];
+            const uint32_t *p=e->pixel+w->at+j*w->w;
+            for(int t=0;t<n*w->w;t++) dst[t]=glass_edge_colour(&e->lens,p[t]);
+            if(!wire_idle(1)) return false;
+            if(esp_lcd_panel_draw_bitmap(s_panel,w->x,w->y+j,w->x+w->w,w->y+j+n,dst)!=ESP_OK) {
+                xSemaphoreGive(s_chunk_free);
+                return false;
+            }
+            *k^=1;
+        }
+    }
+    return wire_idle(0);
+}
+
+static TickType_t edge_wait(int *k)
+{
+    unsigned epoch=atomic_load(&edge_epoch);
+    if(!epoch || muse_state_asleep()) return portMAX_DELAY;
+    glass_edge_t *e=s_edge;
+    if(e->epoch!=epoch || e->missing) return portMAX_DELAY;
+    if(edge_session!=epoch) {
+        edge_last=edge_min=edge_due=0;
+        edge_session=epoch;
+    }
+    unsigned now=(unsigned)esp_timer_get_time();
+    int x,y;
+    muse_motion_xy(&x,&y);
+    glass_mode_t mode=atomic_load(&edge_mode);
+    unsigned period=muse_glass_period(&e->lens,(unsigned)(esp_timer_get_time()/1000),x,y,muse_state_power().usb);
+    if(edge_due && (int32_t)(edge_due-now)>0) {
+        unsigned ms=(edge_due-now+999)/1000;
+        if(period<120 && ms>31) edge_due=now;
+        else return pdMS_TO_TICKS(ms>31?31:ms)+1;
+    }
+    if(edge_min && (int32_t)(edge_min-now)>0) return pdMS_TO_TICKS((edge_min-now)/1000)+1;
+    if(!wire_idle(0)) return pdMS_TO_TICKS(100)+1;
+    if(atomic_load(&edge_epoch)!=epoch || muse_state_asleep()) return 1;
+    now=(unsigned)esp_timer_get_time();
+    muse_glass_frame(&e->lens,mode,(unsigned)(esp_timer_get_time()/1000),atomic_load(&edge_level),x,y,
+                     atomic_load(&edge_primary),atomic_load(&edge_secondary),0);
+    s_writes++;
+    bool ok=edge_send(e,k);
+    unsigned end=(unsigned)esp_timer_get_time();
+    if(!ok) {
+        atomic_fetch_add(&edge_error,1);
+        muse_display_fault();
+        e->epoch=0;
+        return 1;
+    }
+    unsigned elapsed=end-now;
+    if(edge_last && end-edge_last>50000 && period<120) atomic_fetch_add(&edge_slow,1);
+    if(elapsed>atomic_load(&edge_max)) atomic_store(&edge_max,elapsed);
+    atomic_fetch_add(&edge_time,elapsed);
+    atomic_fetch_add(&edge_updates,1);
+    edge_last=end;
+    edge_due=now+period*1000;
+    /* Bound cost under load. Always leave time for touch, LVGL and audio. */
+    edge_min=end+8500;
+    return 1;
+}
+#endif
+
 static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, int x1, int y1, int x2, int y2,
                             const void *data, void *ctx)
 {
@@ -308,6 +446,9 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
     b.x2 = p.x2;
     b.y1 = p.y1;
     b.y2 = p.y2;
+#endif
+#if PANEL_EDGE
+    b.epoch=atomic_load(&edge_epoch);
 #endif
     s_band_gen = b.gen;
     xSemaphoreTake(s_band_done, 0);   /* left by a band that had gone (or was given up) before LVGL waited */
@@ -795,6 +936,12 @@ static void send_band_pieces(const band_t *b, int *k)
             memcpy(s_chunk[*k], b->data + (size_t)(y - b->y1) * row, h * row);
         }
         s_band_copying = false;
+#if PANEL_EDGE
+        if(b->epoch && b->epoch==atomic_load(&edge_epoch)) {
+            glass_edge_capture(s_edge,b->epoch,(uint16_t *)s_chunk[*k],b->x1,y,b->x2-b->x1,h);
+            atomic_store(&edge_missing,s_edge->missing);
+        }
+#endif
         if (b->gen != s_band_gen) {
             /* Given up just after this copy ended (band_give_up waits only for a copy in flight): LVGL may draw
              * into the buffer from here, so the piece isn't sent. */
@@ -844,7 +991,12 @@ static void send_bands(void *arg)
     band_t b;
     for (;;) {
         SEND_AT("idle");
+#if PANEL_EDGE
+        TickType_t wait=edge_wait(&k);
+        if(!xQueueReceive(s_bands,&b,wait)) continue;
+#else
         xQueueReceive(s_bands, &b, portMAX_DELAY);
+#endif
         if (!b.data) {
             SEND_AT("running a job");
             if (wire_idle(0)) {

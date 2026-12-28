@@ -178,6 +178,8 @@ static const char *TAG = "muse_ui";
     (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C)
 #define MUSE_GLASS 1
 #include "muse_glass.h"
+#include "muse_glass_panel.h"
+static bool s_panel_edge;
 #include "muse_theme.h"
 #include "muse_journal.h"
 static muse_glass_t *s_glass;
@@ -362,7 +364,7 @@ static void on_flush_start(lv_event_t *e)
     bool dot = muse_turn_dot_shown() != MUSE_TURN_DOT_OFF;   /* the turn dot: the same way, after the ring */
     bool glass = false;
 #if MUSE_GLASS
-    glass = s_glass && s_glass->mode != GLASS_OFF;
+    glass = s_glass && !s_panel_edge && s_glass->mode != GLASS_OFF;
 #endif
     if (!ring && !dot && !glass) {
         return;
@@ -5041,13 +5043,27 @@ static void glass_tick(bool timed)
     muse_motion_xy(&x, &y);
     muse_xy_t tilt = muse_inverse_vector(x, y, muse_display_turn());
     unsigned period = muse_glass_period(g, now, tilt.x, tilt.y, muse_state_power().usb);
-    if (mode == g->mode && now - g->ms < period) return;
+    if (mode == g->mode && now - g->ms + 2 < period) return;
     unsigned begin = (unsigned)esp_timer_get_time();
 
     if (!dark && muse_glass_wave(g->mode) && (mode != g->mode || wave_y != g->wave_y))
         glass_wave_dirty(g->wave_y);
     muse_outfit_t pair = {0};
     if (muse_theme_mode() == MUSE_THEME_AUTO) pair = muse_theme_outfit();
+    bool panel = muse_edge_mode(mode, level, pair.main, pair.second);
+    if (panel) {
+        g->mode = mode;
+        g->ms = now;
+        atomic_store(&s_glass_mode, mode);
+        if (!s_panel_edge) {
+            s_panel_edge = true;
+            s_glass_last = 0;
+            /* Seed every physical window, regardless of orientation. */
+            lv_obj_invalidate(lv_layer_sys());
+        }
+        return;
+    }
+    s_panel_edge = false;
     muse_glass_frame(g, mode, now, level, tilt.x, tilt.y, pair.main, pair.second, wave_y);
     atomic_fetch_add(&s_glass_setup, (unsigned)esp_timer_get_time() - begin);
     atomic_store(&s_glass_mode, mode);
@@ -5070,11 +5086,13 @@ void muse_ui_glass_status(void)
 {
 #if MUSE_GLASS
     printf("@glass {\"mode\":%u,\"frames\":%u,\"paint_us\":%u,\"bytes\":%u,"
-           "\"setup_us\":%u,\"px\":%u,\"flush\":%u,\"drawn\":%u,\"slow\":%u,\"draw_us\":%u}\n",
+           "\"setup_us\":%u,\"px\":%u,\"flush\":%u,\"drawn\":%u,\"slow\":%u,\"draw_us\":%u",
            atomic_load(&s_glass_mode), atomic_load(&s_glass_frames),
            atomic_load(&s_glass_us), (unsigned)sizeof(muse_glass_t), atomic_load(&s_glass_setup),
            atomic_load(&s_glass_pixels), atomic_load(&s_glass_flushes), atomic_load(&s_glass_drawn),
            atomic_load(&s_glass_slow), atomic_load(&s_glass_draw_us));
+    muse_edge_status();
+    printf("}\n");
 #else
     printf("@glass {\"enabled\":false}\n");
 #endif
@@ -5354,6 +5372,7 @@ esp_err_t muse_ui_start(void)
     s_frame_timer = lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
 #if MUSE_GLASS
     if (s_glass) {
+        muse_edge_init(s_w, s_h, muse_board->round ? s_w / 2 : muse_board->corner_px);
         lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_START, NULL);
         lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_READY, NULL);
         lv_timer_create(glass_timer, 31, NULL);

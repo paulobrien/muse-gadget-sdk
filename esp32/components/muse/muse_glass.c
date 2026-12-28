@@ -33,7 +33,7 @@ bool muse_glass_init(muse_glass_t *g,int w,int h,int radius)
             if(row->offset==n) row->start=x;
             row->end=x+1;
             unsigned a=(unsigned)(atan2f(h-2*y-1,w-2*x-1)*(GLASS_ANGLES/6.28318531f));
-            g->samples[n++]=(uint16_t)((min_i(255,a)<<6)|(unsigned)(2*d));
+            g->samples[n++]=(uint16_t)((min_i(255,a)<<6)|(unsigned)(d*1.6f));
         }
     }
     return n>0;
@@ -48,74 +48,82 @@ static int lens(int distance,int width)
     return t*t>>8;
 }
 
-/* Rebuild the optical strip only when the outfit changes. The edge has
- * opposing white specular lobes. Beneath it two tapered caustics cross,
- * with a slight colour separation on either side of the focus. Distance
- * is in half pixels, at 1/16 resolution for subpixel highlights. */
+/* The lookup is an unrolled view of a curved lens. Its brightest part
+ * is a broad white crescent with amber and blue refracted edges. The far
+ * side falls away to black. Colour from the outfit lives in the spill.
+ * Only palette changes need this pass. All radial distances are Q5. */
 static void tint(muse_glass_t *g,uint32_t p,uint32_t q)
 {
     g->primary=p;g->secondary=q;
-    for(int a=0;a<512;a++) {
-        int t=2*a;
-        int u=crest(wave(g,2*t+70)), v=crest(wave(g,3*t-85));
-        int m=(1024+wave(g,t*3-310))>>3;
+    for(int a=0;a<256;a++) {
+        int t=4*a;
+        int light=crest(wave(g,t+256));
+        int amber=crest(wave(g,t+407));
+        int ice=crest(wave(g,t+60));
+        int flare=amber*amber>>8;
+        int secondary=crest(wave(g,t-225));
+        int m=(1024+wave(g,t*2+180))>>3;
         int r=blend((p>>16)&255,(q>>16)&255,m);
         int b=blend(p&255,q&255,m);
         int green=blend((p>>8)&255,(q>>8)&255,m);
         int peak=max_i(96,max_i(r,max_i(green,b)));
-        r=24+r*222/peak;green=25+green*228/peak;b=37+b*216/peak;
-        int f=315+(wave(g,2*t+130)*160+wave(g,3*t-120)*86)/1024;
-        int back=230+wave(g,3*t+146)*157/1024;
-        int spec=u*u>>8;
+        r=r*210/peak;green=green*210/peak;b=b*210/peak;
+        int f=145+(light*6+flare*2)/4+wave(g,t*2+5)/30;
+        int width=69+light+flare/3;
         for(int d=0;d<64;d++) {
-            int k,white,red,blue;
-            if(d<14) {
-                int x=d*16+8;
-                int lip=48+wave(g,t*2+143)/48;
-                int glass=lens(x-lip,106);
-                int glint=lens(x-lip,32);
-                k=(glass*(140+u)+lens(x-131,83)*(29+v/3))>>8;
-                white=(glint*(25+spec*2)+lens(x-26,18)*u)>>8;
-                red=glass*v>>10;
-                blue=lens(x-lip-37,43)*(62+u)>>8;
-            } else {
-                int x=(d-14)*16+8;
-                int focus=abs(x-f);
-                int fringe=lens(focus,43);
-                int core=lens(focus,108+u/2);
-                int broad=lens(focus,286+u/3);
-                int inner=lens(x-back,28+v/7);
-                int light=53+(3*u+2*v)/4;
-                int fade=min_i(min_i(256,x*3), (800-x)*2);
-                int depth=(broad*148+core*111+fringe*38+inner*v/2)>>8;
-                k=(depth*light*fade)>>16;
-                white=((fringe*spec/2+inner*v/3)*fade)>>16;
-                red=(lens(x-f+64,96)*v*fade)>>16;
-                blue=(lens(x-f-62,86)*(50+u)*fade)>>16;
-                /* A broad, low-intensity bloom recedes into OLED black. */
-                k+=(lens(x-140,565)*(24+v/5)*fade)>>16;
+            int x=d*20+10;
+            int lip=lens(x-34,31);
+            int core=lens(x-f,width);
+            int shade=lens(x-f,2*width+110);
+            int edge=lens(x-f-129,125+light/2);
+            int focus=lens(x-f+134,158);
+            int echo=lens(x-216-wave(g,2*t)/9,112);
+            int tail=lens(x-395,900);
+            int haze=(tail*(light+amber+ice/2)+shade*147)>>9;
+            int white=(light*(core+shade/2)+core*light/4)>>9;
+            int k=(shade*light/12+echo*secondary/4)/256+haze/3;
+            int blue=(edge*(ice+light/3)+shade*ice/2+echo*secondary/3)>>8;
+            int gold=(focus*(amber+light/4)+shade*flare/3)>>8;
+            int spec=(lip*(42+light/2+secondary/4)+echo*(secondary/3))>>8;
+            int fade=min_i(256,min_i(x*7,(1280-x)*2));
+            int rr=(r*k>>8)+spec+white+gold+blue/6;
+            int gg=(green*k>>8)+spec+white+gold*3/8+blue/3;
+            int bb=(b*k>>8)+spec+white+blue+gold/9;
+            if(p==0x26efa3 && q==0x59ffe1) {
+                gg+=gold+blue/2;rr=white+spec+k/4;bb+=gold/2;
             }
-            g->film[a][d]=rgb((r*k>>8)+white+red,(green*k>>8)+white+blue/3,(b*k>>8)+white+blue);
+            g->film[a*96+10+d]=rgb(rr*fade>>8,gg*fade>>8,bb*fade>>8);
         }
     }
 }
 
 bool muse_glass_wave(glass_mode_t mode) {return mode==GLASS_LISTEN || mode==GLASS_NOTE;}
+/* An energy envelope, never audio samples. Keep the narrow Voice Notes
+ * meter inside the gap below the progress track. */
 static void ribbon(muse_glass_t *g,int phase)
 {
+    int power=g->level;
     for(int x=0;x<GLASS_WAVE;x++) {
         int env=wave(g,x*512/(GLASS_WAVE-1));
-        int amp=env*(22+(int)g->level/3)>>10;
-        int a=wave(g,x*7+phase)*amp>>10;
-        int b=wave(g,x*11-phase+168)*amp>>10;
-        int r=blend(g->primary>>16,g->secondary>>16,x*256/GLASS_WAVE);
-        int v=blend(g->primary>>8&255,g->secondary>>8&255,x*256/GLASS_WAVE);
-        int blue=blend(g->primary&255,g->secondary&255,x*256/GLASS_WAVE);
+        int amp=(env*(40+power*2/3))>>10;
+        if(g->mode==GLASS_NOTE) amp=amp*2/3;
+        int a=(wave(g,x*4+phase)*amp)>>10;
+        int b=(wave(g,x*5+phase+342)*amp)>>10;
+        int top=min_i(a,b),bottom=max_i(a,b);
+        int tint_amt=wave(g,x*4+phase)/8+128;
+        int r=blend(g->primary>>16,g->secondary>>16,tint_amt);
+        int v=blend(g->primary>>8&255,g->secondary>>8&255,tint_amt);
+        int blue=blend(g->primary&255,g->secondary&255,tint_amt);
         for(int y=-GLASS_HALF;y<=GLASS_HALF;y++) {
-            int da=abs(y*16-a),db=abs(y*16-b);
-            int k=(max_i(0,144-2*da)+max_i(0,122-2*db))*env>>10;
-            int white=(max_i(0,22-da)*6+max_i(0,18-db)*5)*env>>10;
-            g->ribbon[x][y+GLASS_HALF]=rgb((r*k>>8)+white,(v*k>>8)+white,(blue*k>>8)+white);
+            int z=y*16;
+            int d=max_i(top-z,z-bottom);
+            int k=min_i(220,max_i(0,120-2*d));
+            int w=max_i(0,36-abs(d))*5+max_i(0,80-d*3)/2;
+            int amber=max_i(0,116-2*abs(z-a))*2;
+            int cool=max_i(0,125-2*abs(z-b))*2;
+            int fade=env*min_i(64,(GLASS_HALF-abs(y))*16)>>6;
+            g->ribbon[x][y+GLASS_HALF]=rgb(((r*k/256+w+amber)*fade)>>10,
+                ((v*k/256+w+amber/2+cool/3)*fade)>>10,((blue*k/256+w+cool)*fade)>>10);
         }
     }
 }
@@ -149,22 +157,27 @@ void muse_glass_frame(muse_glass_t *g,glass_mode_t mode,uint32_t ms,unsigned lev
     g->tilt_y=blend(g->tilt_y,max_i(-1000,min_i(1000,y_mg)),alpha);
     g->follow_x=blend(g->follow_x,g->tilt_x,alpha);
     g->follow_y=blend(g->follow_y,g->tilt_y,alpha);
-    g->phase+=min_i(160,dt)*(mode==GLASS_BUSY?146:mode==GLASS_HOME?19:42);
+    g->phase+=min_i(160,dt)*(mode==GLASS_BUSY?335:mode==GLASS_HOME?87:143);
     int phase=(g->phase>>8)&1023;
     int tx=g->follow_x,ty=g->follow_y;
-    int rot=(tx*4-ty*3)/19;
-    int fx=tx/9,fy=ty/9;
-    int amp=g->level/4;
+    int rot=(tx*5-ty*3)/15;
+    int fx=tx/12,fy=ty/12;
+    int amp=g->level/6;
+    int stretch=50+wave(g,phase*2)/12-amp;
+    int open=5+wave(g,phase*2+50)/92-amp/10;
+    int fold=(1024+wave(g,phase-110))/10;
     for(int i=0;i<GLASS_ANGLES;i++) {
         int tilt=(wave(g,i)*fx+wave(g,i+256)*fy)>>10;
         int drift=wave(g,i*2-phase*3)>>5;
-        int pulse=(wave(g,4*i-7*phase)*amp)>>10;
-        int outer=i+phase+rot+tilt+drift+pulse/2;
-        int inner=i-2*phase-rot+tilt/2-drift+pulse;
-        g->rays[i][0]=(uint16_t)(((unsigned)outer&1023)>>1<<6);
-        g->rays[i][1]=(uint16_t)(((unsigned)inner&1023)>>1<<6);
+        int pulse=(wave(g,3*i-6*phase)*amp)>>10;
+        int outer=i-2*phase-rot+tilt+drift+pulse;
+        int inner=i-phase-rot+tilt/2-drift+pulse;
+        inner+=(wave(g,inner)*stretch+wave(g,2*inner+phase)*fold)>>10;
+        int shift=((open+2)*crest(wave(g,inner+256)))>>8;
+        g->rays[i][0]=(uint16_t)(((unsigned)outer&1023)>>2)*96+10;
+        g->rays[i][1]=(uint16_t)(((unsigned)inner&1023)>>2)*96+10+shift;
     }
-    if(muse_glass_wave(mode)) ribbon(g,(ms*2u)&1023);
+    if(muse_glass_wave(mode)) ribbon(g,(ms*5u/4u)&1023);
 }
 
 static inline void apply(uint16_t *p,uint16_t px,bool swapped)
@@ -190,8 +203,8 @@ void muse_glass_paint(const muse_glass_t *g,void *base,int stride,int x,int y,in
             for(int i=start;i<end;i++) {
                 unsigned sample=g->samples[row->offset+(right?g->w-1-i:i)-row->start];
                 unsigned d=sample&63;
-                unsigned ray=g->rays[(sample>>6)^flip][d>=14];
-                apply(line+i-x,g->film[ray>>6][d],swapped);
+                unsigned ray=g->rays[(sample>>6)^flip][d>=4];
+                apply(line+i-x,g->film[ray+d],swapped);
             }
         }
         int dy=j-g->wave_y+GLASS_HALF;
