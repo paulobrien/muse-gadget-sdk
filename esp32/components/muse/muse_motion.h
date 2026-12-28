@@ -23,6 +23,7 @@
 /* Input-task only. Returns a lift event; caller owns screen waking. */
 bool muse_motion_tick(uint32_t now_ms);
 bool muse_motion_active(void);
+void muse_motion_xy(int *x, int *y);
 /* Shared with the input task's sleep wait so its cadence cannot delay reads. */
 uint32_t muse_motion_poll_ms(void);
 /* Transient playback suppression; never writes the saved speaker setting. */

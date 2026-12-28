@@ -38,6 +38,9 @@ typedef struct {
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static journal_view_t view;
 static atomic_int job;
+static atomic_uint meter, saves;
+unsigned muse_journal_level(void) { return atomic_load(&meter); }
+unsigned muse_journal_saves(void) { return atomic_load(&saves); }
 static atomic_bool stop, forgotten;
 
 void muse_journal_view(journal_view_t *v)
@@ -107,6 +110,7 @@ static const char *capture(work_t *w, journal_view_t *v)
             int sample = w->samples[i];
             energy += (unsigned)(sample < 0 ? -sample : sample);
         }
+        atomic_store(&meter, energy / (320u * 9u));
         if (energy <= 320u * 200u) w->quiet[j->frames/8] |= 1u << (j->frames%8);
         ++j->frames;
         if (j->frames % J_SECTOR_FRAMES == 0) {
@@ -119,6 +123,7 @@ static const char *capture(work_t *w, journal_view_t *v)
         }
     }
     muse_mic_ring_set(false);
+    atomic_store(&meter, 0);
     if (!j->frames) return journal_store(j, STORE_ERASE, 0) ? "Check storage" : "No audio";
     unsigned tail = j->frames % J_SECTOR_FRAMES;
     if (tail) {
@@ -129,6 +134,7 @@ static const char *capture(work_t *w, journal_view_t *v)
     const char *e = journal_store(j, STORE_SEAL, 0);
     if (e) return e;
     if (err) return err;
+    atomic_fetch_add(&saves, 1);
     return j->frames == J_MAX ? "Full. Saved on device" : "Saved on device";
 }
 

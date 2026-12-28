@@ -29,6 +29,7 @@
  * settings one swipe left, and optional Latest reply one swipe right. Also owns screen sleep and brightness.
  */
 esp_err_t muse_ui_start(void);
+void muse_ui_glass_status(void);
 /* What's on screen, for the bench: "face", "settings", "settings/sleep",
  * "menu", "image". Under the display lock. */
 void muse_ui_page_name(char *buf, size_t n);

@@ -44,6 +44,12 @@ unsigned muse_display_turn(void) { return atomic_load(&s_turn); }
 void muse_display_set_turn(unsigned turn) { atomic_store(&s_turn, turn); }
 #endif
 
+void muse_motion_xy(int *x, int *y)
+{
+    *x = atomic_load(&s_x);
+    *y = atomic_load(&s_y);
+}
+
 bool muse_motion_active(void) { return atomic_load(&s_active); }
 #if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
 #include "muse_clock.h"

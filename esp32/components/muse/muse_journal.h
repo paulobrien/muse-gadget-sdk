@@ -21,6 +21,8 @@ void muse_journal_leave(void);
 void muse_journal_view(journal_view_t *view);
 void muse_journal_forget(void);
 bool muse_journal_valid(void);
+unsigned muse_journal_level(void);
+unsigned muse_journal_saves(void);
 bool muse_journal_pending(void);
 void muse_journal_feed(void);
 void muse_journal_run(void);

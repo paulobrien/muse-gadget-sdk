@@ -3228,6 +3228,10 @@ static bool console_command(char *line, bool whole)
 #endif
 #if CONFIG_MUSE_LONG_NOTES
     /* Read-only, no audio, account IDs, thread IDs or remote record/send. */
+    if (!strcmp(line, "glass")) {
+        muse_ui_glass_status();
+        return true;
+    }
     if (!strcmp(line, "notes.status")) {
         journal_view_t v;
         muse_journal_view(&v);

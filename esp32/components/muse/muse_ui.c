@@ -173,6 +173,20 @@ static const char *TAG = "muse_ui";
 #define ARC_INSET 4
 #define ARC_WIDTH 6
 #endif
+#if AMOLED_FACE && CONFIG_MUSE_UI_THEME && CONFIG_MUSE_OUTFIT_COLORS && CONFIG_MUSE_LONG_NOTES && \
+    CONFIG_MUSE_SCREEN_ROTATION && CONFIG_MUSE_MOTION_GESTURES && \
+    (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C)
+#define MUSE_GLASS 1
+#include "muse_glass.h"
+#include "muse_theme.h"
+#include "muse_journal.h"
+static muse_glass_t *s_glass;
+static bool s_glass_visible;
+static int s_glass_meter_y;
+static atomic_uint s_glass_mode, s_glass_frames, s_glass_us;
+#else
+#define MUSE_GLASS 0
+#endif
 #define COLOR_DIM 0x8b84a8
 #define COLOR_CAPTION 0xd8d2ff
 #define COLOR_RING_BG 0x140f22
@@ -326,7 +340,11 @@ static void on_flush_start(lv_event_t *e)
 {
     bool ring = muse_mic_ring_on();
     bool dot = muse_turn_dot_shown() != MUSE_TURN_DOT_OFF;   /* the turn dot: the same way, after the ring */
-    if (!ring && !dot) {
+    bool glass = false;
+#if MUSE_GLASS
+    glass = s_glass && s_glass->mode != GLASS_OFF;
+#endif
+    if (!ring && !dot && !glass) {
         return;
     }
     lv_display_t *disp = lv_event_get_target(e);
@@ -344,6 +362,14 @@ static void on_flush_start(lv_event_t *e)
     } else {
         base += (size_t)a->y1 * stride + (size_t)a->x1 * 2;   /* a frame-sized buffer */
     }
+#if MUSE_GLASS
+    if (glass) {
+        int64_t start = esp_timer_get_time();
+        muse_glass_paint(s_glass, base, (int)stride, a->x1, a->y1, w, a->y2 - a->y1 + 1,
+                         cf == LV_COLOR_FORMAT_RGB565_SWAPPED);
+        atomic_fetch_add(&s_glass_us, (unsigned)(esp_timer_get_time() - start));
+    }
+#endif
     if (dot) {
         muse_turn_dot_paint(base, (int)stride, a->x1, a->y1, w, a->y2 - a->y1 + 1, cf == LV_COLOR_FORMAT_RGB565_SWAPPED);
     }
@@ -2447,6 +2473,9 @@ static void build_screen(void)
         lv_obj_remove_flag(s_ring, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_arc_width(s_ring, ARC_WIDTH, LV_PART_MAIN);
         muse_theme_set_style_arc_color(s_ring, lv_color_hex(COLOR_RING_BG), LV_PART_MAIN);
+#if MUSE_GLASS
+        if (s_glass) lv_obj_set_style_arc_opa(s_ring, LV_OPA_TRANSP, LV_PART_MAIN);
+#endif
         lv_obj_set_style_arc_width(s_ring, ARC_WIDTH, LV_PART_INDICATOR);
         lv_obj_set_style_arc_rounded(s_ring, false, LV_PART_INDICATOR);
         lv_obj_add_event_cb(s_ring, on_ring_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
@@ -2465,6 +2494,9 @@ static void build_screen(void)
     }
     int cap_top = cap_bottom - cap_h;
     int meter_y = cap_top - 6 - METER_SEG_PX / 2;
+#if MUSE_GLASS
+    s_glass_meter_y = s_h / 2 + meter_y;
+#endif
     int art_bottom = meter_y - METER_SEG_PX / 2 - 4;
     s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
     if (s_home) {
@@ -4198,6 +4230,9 @@ static void update_status(muse_mode_t mode, float now)
     /* Ring: phase progress while listening/speaking, a spinner while thinking
      * or while Muse is busy, and all of it while it waits for an approval. */
     bool spin = mode == MUSE_MODE_THINKING || (presence == MUSE_PRESENCE_BUSY && !muse_board->epaper);
+#if MUSE_GLASS
+    if (s_glass && s_avatar_up && mode == MUSE_MODE_THINKING) spin = false;
+#endif
     int ring = 0;
     if (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING) {
         ring = (int)(muse_state_progress() * RING_RANGE);
@@ -4233,6 +4268,9 @@ static void update_status(muse_mode_t mode, float now)
 
     /* The mic's meter; a reply's page has the room while answering. */
     bool meter = mode == MUSE_MODE_LISTENING;
+#if MUSE_GLASS
+    if (s_glass && s_avatar_up) meter = false;
+#endif
     set_meter_visible(meter);
     if (meter && !s_small && !s_home) {
         int lit = (int)lroundf(s_level * METER_SEGS);
@@ -4745,6 +4783,9 @@ static void frame_tick_body(void)
     if (s_image_dsc.data && !image_held_off()) {
         return;   /* the image covers the face */
     }
+#if MUSE_GLASS
+    s_glass_visible = true;
+#endif
     if (s_tv && lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(s_face)) {
         /* Off screen, or sliding to or from settings: hold still so the
          * slide gets the whole frame time. */
@@ -4893,6 +4934,107 @@ static void mode_watch(lv_timer_t *timer)
     }
     mic_ring_sync();
     turn_dot_sync();   /* within a refresh of the change, like the ring */
+}
+
+#if MUSE_GLASS
+static void glass_wave_dirty(int y)
+{
+    int x = (s_w - GLASS_WAVE) / 2;
+    lv_area_t a = { x, y - GLASS_HALF, x + GLASS_WAVE - 1, y + GLASS_HALF };
+    lv_obj_invalidate_area(lv_layer_sys(), &a);
+}
+
+/* Bound the damage list even at the curved ends. Avoid redrawing the
+ * centre of the avatar just to change the reflections at the edges. */
+static void glass_dirty(const muse_glass_t *g)
+{
+    for (int band = 0; band < 10; ++band) {
+        int y0 = band * s_h / 10, y1 = (band + 1) * s_h / 10 - 1;
+        int lo = s_w, hi = 0;
+        for (int y = y0; y <= y1; y++) {
+            const glass_row_t *row = &g->rows[LV_MIN(y, s_h - 1 - y)];
+            if (row->end) {
+                lo = LV_MIN(lo, row->start);
+                hi = LV_MAX(hi, row->end);
+            }
+        }
+        if (lo >= hi) continue;
+        lv_area_t a = { lo, y0, hi - 1, y1 };
+        if (hi == s_w / 2) a.x2 = s_w - lo - 1;
+        lv_obj_invalidate_area(lv_layer_sys(), &a);
+        if (hi != s_w / 2) {
+            a.x1 = s_w - hi;
+            a.x2 = s_w - lo - 1;
+            lv_obj_invalidate_area(lv_layer_sys(), &a);
+        }
+    }
+}
+
+static void glass_tick(void)
+{
+    muse_glass_t *g = s_glass;
+    if (!g) return;
+    static unsigned saves;
+    static uint32_t saved_ms;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    unsigned count = muse_journal_saves();
+    if (count != saves) {
+        saves = count;
+        saved_ms = now;
+    }
+    glass_mode_t mode = GLASS_OFF;
+    int wave_y = s_glass_meter_y;
+    unsigned level = 0;
+    bool dark = s_dark || muse_state_asleep();
+    if (!dark && s_glass_visible && !atomic_load(&s_card_shown) && !muse_passcode_ui_covering()) {
+        if (s_notes && lv_tileview_get_tile_active(s_tv) == s_notes &&
+            lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_notes)) {
+            journal_view_t v;
+            muse_journal_view(&v);
+            if (v.action == J_RECORD && muse_mic_ring_on()) {
+                mode = GLASS_NOTE;
+                wave_y = s_h / 2 - 67;
+                level = muse_journal_level();
+            } else if (saves && !v.action && v.frames && now - saved_ms < 1400) {
+                mode = GLASS_SAVED;
+            }
+        } else if (s_avatar_up && s_face_active) {
+            mode = GLASS_HOME;
+            if (s_last_mode == MUSE_MODE_LISTENING) mode = GLASS_LISTEN;
+            if (s_last_mode == MUSE_MODE_THINKING) mode = GLASS_BUSY;
+            if (s_last_mode == MUSE_MODE_SPEAKING && !muse_voice_reply_waiting()) mode = GLASS_REPLY;
+            if (mode == GLASS_LISTEN || mode == GLASS_REPLY)
+                level = (unsigned)(fmaxf(0.f, fminf(1.f, s_level)) * 255.f);
+        }
+    }
+    if (mode == g->mode && (mode == GLASS_OFF ||
+        now - g->ms < (mode == GLASS_HOME ? (muse_state_power().usb ? 144u : 480u) : 40u))) return;
+
+    if (!dark && muse_glass_wave(g->mode) && (mode != g->mode || wave_y != g->wave_y))
+        glass_wave_dirty(g->wave_y);
+    int x, y;
+    muse_motion_xy(&x, &y);
+    muse_xy_t tilt = muse_inverse_vector(x, y, muse_display_turn());
+    muse_outfit_t pair = {0};
+    if (muse_theme_mode() == MUSE_THEME_AUTO) pair = muse_theme_outfit();
+    muse_glass_frame(g, mode, now, level, tilt.x, tilt.y, pair.main, pair.second, wave_y);
+    atomic_store(&s_glass_mode, mode);
+    if (dark) return;
+    glass_dirty(g);
+    if (muse_glass_wave(mode)) glass_wave_dirty(wave_y);
+    if (mode != GLASS_OFF) atomic_fetch_add(&s_glass_frames, 1);
+}
+#endif
+
+void muse_ui_glass_status(void)
+{
+#if MUSE_GLASS
+    printf("@glass {\"mode\":%u,\"frames\":%u,\"paint_us\":%u,\"bytes\":%u}\n",
+           atomic_load(&s_glass_mode), atomic_load(&s_glass_frames),
+           atomic_load(&s_glass_us), (unsigned)sizeof(muse_glass_t));
+#else
+    printf("@glass {\"enabled\":false}\n");
+#endif
 }
 
 #if CONFIG_MUSE_SCREEN_ROTATION
@@ -5046,6 +5188,9 @@ static void orient_screen(void)
 
 static void frame_tick(lv_timer_t *timer)
 {
+#if MUSE_GLASS
+    s_glass_visible = false;
+#endif
     (void)timer;
 #if CONFIG_MUSE_SCREEN_ROTATION
     orient_screen();
@@ -5058,6 +5203,9 @@ static void frame_tick(lv_timer_t *timer)
 #else
     frame_tick_body();
     turn_dot_sync();
+#endif
+#if MUSE_GLASS
+    glass_tick();
 #endif
 }
 
@@ -5107,6 +5255,13 @@ esp_err_t muse_ui_start(void)
         s_dy = 0;
     }
 
+#if MUSE_GLASS
+    s_glass = heap_caps_calloc(1, sizeof(*s_glass), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!muse_glass_init(s_glass, s_w, s_h, muse_board->round ? s_w / 2 : muse_board->corner_px)) {
+        heap_caps_free(s_glass);
+        s_glass = NULL;   /* keep the classic arc and meter */
+    }
+#endif
     muse_mic_ring_init(s_w, s_h, muse_board->round, muse_board->corner_px);
     muse_turn_dot_init(s_w, s_h, muse_board->round, muse_board->corner_px);
     muse_turn_dot_set_static(muse_board->epaper);
