@@ -53,6 +53,12 @@ int64_t esp_timer_get_time(void);
 void *heap_caps_malloc(size_t bytes,unsigned caps);
 void *heap_caps_calloc(size_t count,size_t bytes,unsigned caps);
 void heap_caps_free(void *ptr);
+static unsigned shrunk;
+static inline void *heap_caps_realloc(void *p,size_t n,unsigned caps) {
+    (void)caps;
+    shrunk++;
+    return realloc(p,n);
+}
 size_t heap_caps_get_free_size(unsigned caps);
 void vTaskDelay(TickType_t ticks);
 void vTaskDeleteWithCaps(TaskHandle_t task);
@@ -91,7 +97,7 @@ static size_t wake_sram=54*1024;
 size_t heap_caps_get_free_size(unsigned caps) {
     if(CONFIG_MUSE_ENHANCED_UI && scenario==9 && (caps&MALLOC_CAP_INTERNAL))
         return wake_sram;
-    return scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;
+    return scenario==4 && phase==1?32*1024:scenario==9?1100*1024:64*1024*1024;
 }
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task);}
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps) {
@@ -122,7 +128,7 @@ void vTaskDelay(TickType_t ticks) {
     if(!phase && atomic_load(&s_frames)==3) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
         if(scenario==3 || scenario==7)mode=MUSE_MODE_SPEAKING;
-        if(scenario==4)atomic_store(&s_want,MUSE_CLIP_WORKING);
+        if(scenario==4 || scenario==9)atomic_store(&s_want,MUSE_CLIP_WORKING);
         if(scenario==5)atomic_store(&s_installing,true);
     }
     if(phase==1 && scenario!=2 && scenario!=6 && scenario!=8 && scenario!=9) {
@@ -180,8 +186,8 @@ int main(int argc,char **argv) {
     if(scenario==7) {assert(opens==1 && decoded==6 && !s_frame && !allocations);}
     /* Still shows pictures, every other one here, instead of skipping them all. */
     if(scenario==8) {assert(atomic_load(&s_frames)>=6 && atomic_load(&s_skipped)>0 && decoded<20 && !allocations);}
-    /* 1.3 MB free: room for a 240 px decoder above the reserve, so it plays. */
-    if(scenario==9) {assert(atomic_load(&s_frames)>=6 && !atomic_load(&s_failed) && !allocations);}
+    /* Tight PSRAM fits a single clip. Switch from idle to working without using stale offsets. */
+    if(scenario==9) {assert(shrunk==2 && opens==2 && atomic_load(&s_frames)>=6 && !atomic_load(&s_failed) && !allocations);}
     if(scenario==4) {
         assert(s_frame && atomic_load(&s_retry_after)>clock_us && decoded==3);
         muse_avatar_motion_enable(false);assert(!s_frame && !allocations);
