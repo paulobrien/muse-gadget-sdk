@@ -3307,8 +3307,8 @@ static void build_overlays(void)
     lv_obj_set_style_pad_row(s_notify_card, s_small ? 6 : 14, 0);
     lv_obj_set_style_radius(s_notify_card, s_small ? 10 : 24, 0);
     lv_obj_set_style_bg_opa(s_notify_card, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s_notify_card, lv_color_hex(0x1a1530), 0);
-    lv_obj_set_style_border_color(s_notify_card, lv_color_hex(COLOR_ACCENT), 0);
+    muse_theme_set_style_bg_color(s_notify_card, lv_color_hex(0x1a1530), 0);
+    muse_theme_set_style_border_color(s_notify_card, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_set_style_border_width(s_notify_card, 2, 0);
     lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_notify_card, on_notify_clicked, LV_EVENT_CLICKED, NULL);
@@ -3768,9 +3768,9 @@ static void update_chrome(float now)
         s_upd_bar = lv_bar_create(s_pair);
         lv_obj_set_size(s_upd_bar, lv_pct(80), s_small ? 6 : 10);
         lv_bar_set_range(s_upd_bar, 0, 100);
-        lv_obj_set_style_bg_color(s_upd_bar, lv_color_hex(COLOR_METER_OFF), LV_PART_MAIN);
+        muse_theme_set_style_bg_color(s_upd_bar, lv_color_hex(COLOR_METER_OFF), LV_PART_MAIN);
         lv_obj_set_style_bg_opa(s_upd_bar, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(s_upd_bar, lv_color_hex(COLOR_CAPTION), LV_PART_INDICATOR);   /* neutral, never red */
+        muse_theme_set_style_bg_color(s_upd_bar, lv_color_hex(COLOR_CAPTION), LV_PART_INDICATOR);   /* neutral, never red */
         lv_obj_set_style_radius(s_upd_bar, LV_RADIUS_CIRCLE, 0);
         lv_obj_move_to_index(s_upd_bar, 2);   /* under the percent, above the hint */
     }

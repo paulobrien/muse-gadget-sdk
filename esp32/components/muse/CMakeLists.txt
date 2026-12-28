@@ -61,6 +61,9 @@ if(CONFIG_MUSE_ENABLED)
         "muse_link.c"
         "muse_ble.c"
         "muse_ble_gate.c")
+    if(CONFIG_MUSE_OUTFIT_COLORS)
+        list(APPEND srcs "muse_outfit.c")
+    endif()
     if(CONFIG_MUSE_UI_THEME)
         list(APPEND srcs "muse_theme.c" "muse_theme_policy.c" "muse_theme_lvgl.c")
     endif()

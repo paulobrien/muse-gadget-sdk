@@ -27,7 +27,28 @@
 static atomic_uint s_mode,s_hint,s_epoch=1;
 static atomic_int s_error;
 static atomic_bool s_saving;
-void muse_theme_start(void) {atomic_store(&s_mode,muse_settings_theme());}
+#if CONFIG_MUSE_OUTFIT_COLORS
+/* The LVGL task owns updates. The console can also inspect the colours. */
+static atomic_uint s_main, s_second;
+void muse_theme_set_outfit(muse_outfit_t pair)
+{
+    if (atomic_load(&s_main) == pair.main && atomic_load(&s_second) == pair.second) return;
+    atomic_store(&s_main, pair.main);
+    atomic_store(&s_second, pair.second);
+    atomic_fetch_add(&s_epoch, 1);
+}
+muse_outfit_t muse_theme_outfit(void)
+{
+    return (muse_outfit_t){atomic_load(&s_main), atomic_load(&s_second)};
+}
+#endif
+void muse_theme_start(void) {
+    muse_theme_mode_t mode=muse_settings_theme();
+#if CONFIG_MUSE_OUTFIT_COLORS
+    if(mode==MUSE_THEME_LIGHT) mode=MUSE_THEME_AUTO;
+#endif
+    atomic_store(&s_mode,mode);
+}
 muse_theme_mode_t muse_theme_mode(void) {return (muse_theme_mode_t)atomic_load(&s_mode);}
 uint32_t muse_theme_hint(void) {return atomic_load(&s_hint);}
 uint32_t muse_theme_epoch(void) {return atomic_load(&s_epoch);}
@@ -68,6 +89,9 @@ static void kick(void) {
 #endif
 }
 void muse_theme_request_mode(muse_theme_mode_t mode) {
+#if CONFIG_MUSE_OUTFIT_COLORS
+    if(mode==MUSE_THEME_LIGHT)return;
+#endif
     if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LIGHT)return;
     if(atomic_exchange(&s_mode,(unsigned)mode)!=(unsigned)mode)atomic_fetch_add(&s_epoch,1);
     kick();

@@ -32,6 +32,14 @@ menu "Muse"
             Automatic uses an optional content-background hint and otherwise
             keeps the existing dark appearance. No avatar feature is needed.
 
+    config MUSE_OUTFIT_COLORS
+        bool "Match the controls to the personal avatar"
+        depends on MUSE_UI_THEME && MUSE_AVATAR_SYNC && MUSE_ENHANCED_UI
+        default n
+        help
+            Offer Outfit and Purple on a black canvas. Sample the synced
+            still once per revision, even when animation is enabled.
+
     config MUSE_AVATAR_SYNC
         bool "Sync the paired Muse avatar (experimental)"
         depends on MUSE_ENABLED && SPIRAM && !MUSE_UI_FREEINK

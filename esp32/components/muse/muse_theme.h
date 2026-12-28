@@ -18,6 +18,11 @@
 #include "sdkconfig.h"
 #include "muse_theme_policy.h"
 #if CONFIG_MUSE_UI_THEME
+#if CONFIG_MUSE_OUTFIT_COLORS
+#include "muse_outfit.h"
+void muse_theme_set_outfit(muse_outfit_t pair);
+muse_outfit_t muse_theme_outfit(void);
+#endif
 void muse_theme_start(void);
 muse_theme_mode_t muse_theme_mode(void);
 void muse_theme_request_mode(muse_theme_mode_t mode);

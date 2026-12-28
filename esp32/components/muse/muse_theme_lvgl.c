@@ -34,6 +34,10 @@ static entry_t *s_styles;
 static muse_theme_palette_t s_palette={false,0,true};
 static atomic_uint s_background;
 static uint32_t s_epoch;
+#if CONFIG_MUSE_OUTFIT_COLORS
+static bool s_match;
+static muse_outfit_t s_outfit;
+#endif
 static bool s_light,s_applied;
 static bool foreground(lv_style_prop_t prop,lv_style_selector_t sel) {
     lv_part_t part=lv_obj_style_get_selector_part(sel);
@@ -41,6 +45,9 @@ static bool foreground(lv_style_prop_t prop,lv_style_selector_t sel) {
 }
 static void update(entry_t *e) {
     uint32_t color=e->prop==LV_STYLE_TEXT_COLOR?muse_theme_text_on(&s_palette,e->legacy,e->surface):muse_theme_map(&s_palette,e->legacy,e->foreground);
+#if CONFIG_MUSE_OUTFIT_COLORS
+    if(s_match) color=muse_outfit_map(s_outfit,color);
+#endif
     lv_style_value_t v={.color=lv_color_hex(color)};
     lv_style_set_prop(&e->style,e->prop,v);
 }
@@ -89,8 +96,15 @@ bool muse_theme_lvgl_tick(void) {
     if(!lv_display_get_default())return false;
     uint32_t epoch=muse_theme_epoch();
     if(epoch==s_epoch)return false;
-    s_epoch=epoch;uint32_t hint=muse_theme_hint();
+    s_epoch=epoch;
+#if CONFIG_MUSE_OUTFIT_COLORS
+    s_match=muse_theme_mode()==MUSE_THEME_AUTO;
+    s_outfit=muse_theme_outfit();
+    s_palette=muse_theme_palette(MUSE_THEME_DARK,false,0);
+#else
+    uint32_t hint=muse_theme_hint();
     s_palette=muse_theme_palette(muse_theme_mode(),(hint&0x1000000u)!=0,hint);
+#endif
     atomic_store(&s_background,s_palette.background);
 #if LV_USE_THEME_DEFAULT
     if(!s_applied || s_palette.light!=s_light) {

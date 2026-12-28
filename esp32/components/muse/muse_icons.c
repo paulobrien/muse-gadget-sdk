@@ -15,6 +15,7 @@
  */
 
 #include "muse_icons.h"
+#include "muse_theme_lvgl.h"
 
 #include <stddef.h>
 
@@ -129,7 +130,7 @@ void muse_icon_set(lv_obj_t *img, muse_icon_t icon, int px, uint32_t color)
     if (d && lv_image_get_src(img) != d) {
         lv_image_set_src(img, d);
     }
-    lv_obj_set_style_image_recolor(img, lv_color_hex(color), 0);
+    muse_theme_set_style_image_recolor(img, lv_color_hex(color), 0);
     lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
 }
 

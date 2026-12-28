@@ -13,6 +13,38 @@
 #include "muse_avatar.h"
 #include "muse_avatar_background.h"
 #include "muse_theme.h"
+#if CONFIG_MUSE_OUTFIT_COLORS
+void muse_avatar_theme_tick(void)
+{
+    static uint32_t epoch, revision;
+    static bool sampled;
+    uint32_t current = muse_avatar_content_epoch();
+    if (!current || muse_avatar_source() != MUSE_AVATAR_PERSONAL) {
+        sampled = false;
+        muse_theme_set_outfit((muse_outfit_t){0});
+        return;
+    }
+    if (current != epoch) {
+        epoch = current;
+        sampled = false;
+    }
+    const muse_avatar_image_t *image = muse_avatar_acquire();
+    if (image && (!sampled || image->revision != revision)) {
+        const uint8_t *alpha = NULL;
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        alpha = muse_avatar_image_alpha(image);
+#endif
+        muse_outfit_t pair = muse_outfit_sample(&image->data, alpha);
+        revision = image->revision;
+        sampled = true;
+        if (muse_avatar_content_epoch() == current && muse_avatar_source() == MUSE_AVATAR_PERSONAL)
+            muse_theme_set_outfit(pair);
+        else sampled = false;
+    }
+    muse_avatar_release(image);
+    if (!sampled) muse_theme_set_outfit((muse_outfit_t){0});
+}
+#else
 static uint32_t s_revision,s_background,s_content_epoch;
 static bool s_seen,s_valid;
 void muse_avatar_theme_tick(void) {
@@ -39,3 +71,4 @@ void muse_avatar_theme_tick(void) {
      * lend it to Built-in or carry it across a content/account invalidation. */
     muse_theme_set_hint(s_valid,s_background);
 }
+#endif

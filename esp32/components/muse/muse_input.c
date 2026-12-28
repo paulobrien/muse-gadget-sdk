@@ -3620,12 +3620,22 @@ static bool console_command(char *line, bool whole)
     }
 #endif
 #if CONFIG_MUSE_UI_THEME
+#if CONFIG_MUSE_OUTFIT_COLORS
+    if (!strcmp(line,"outfit?")) {
+        muse_outfit_t pair=muse_theme_outfit();
+        printf("@outfit {\"match\":%s,\"main\":%u,\"second\":%u}\n",
+            muse_theme_mode()==MUSE_THEME_AUTO?"true":"false",(unsigned)pair.main,(unsigned)pair.second);
+        return true;
+    }
+#endif
     if (!strcmp(line,"theme") || !strncmp(line,"theme=",6)) {
         if(line[5]=='=') {
             const char *name=line+6;
             if(!strcmp(name,"auto"))muse_theme_request_mode(MUSE_THEME_AUTO);
             else if(!strcmp(name,"dark"))muse_theme_request_mode(MUSE_THEME_DARK);
+#if !CONFIG_MUSE_OUTFIT_COLORS
             else if(!strcmp(name,"light"))muse_theme_request_mode(MUSE_THEME_LIGHT);
+#endif
             else {printf("@theme error invalid\n");return true;}
         }
         static const char *const names[]={"auto","dark","light"};
