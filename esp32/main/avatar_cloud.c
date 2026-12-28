@@ -174,7 +174,25 @@ static bool identity(avatar_clip_refs_t *refs) {
 typedef struct {
     avatar_response_t *part[PARTS];
     unsigned size;
+    bool held;
 } clip_t;
+
+/* Keep showing the current frame, and give back the rest of the
+ * decoder only if a missing clip is about to hit the PSRAM guard.
+ * A timed-out yield also owns a hold, balanced by release_clip. */
+static bool clip_room(clip_t *clip) {
+    if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=768*1024)return true;
+    if(clip->held)return false;
+    clip->held=true;
+    return muse_avatar_motion_yield(true) && !stop(0) &&
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=768*1024;
+}
+
+static void release_clip(clip_t *clip) {
+    for(unsigned j=0;j<PARTS;j++)avatar_request_release(clip->part[j]);
+    if(clip->held)muse_avatar_motion_yield(false);
+    heap_caps_free(clip);
+}
 
 static unsigned available(const avatar_clip_refs_t *refs) {
     unsigned mask=0;
@@ -191,7 +209,7 @@ static bool download(clip_t *clip,unsigned kind,unsigned expected) {
     if(ok)strcpy(url,refs->path[kind]);
     for(unsigned i=0;ok;i++) {
         state="clip";
-        if(stop(0) || heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<768*1024) {ok=false;break;}
+        if(stop(0) || !clip_room(clip)) {ok=false;break;}
         char range[48];
         snprintf(range,sizeof(range),"bytes=%u-%u",i*BLOCK,i*BLOCK+BLOCK-1);
         const char *headers[]={"Range",range,NULL};
@@ -315,8 +333,7 @@ static bool sync_pack(char *host,unsigned mask,unsigned cached) {
             if(!clip)goto done;
             snprintf(url,sizeof(url),"https://%.92s/v2/clip/%s/%u",host,hash,i);
             bool sent=download(clip,i,mask) && exchange_pack(url,auth,clip,mask,NULL)==204;
-            for(unsigned j=0;j<PARTS;j++)avatar_request_release(clip->part[j]);
-            heap_caps_free(clip);
+            release_clip(clip);
             if(!sent) {
                 // One bad source must not block unrelated clips. Never replace
                 // a previously installed pose with a narrower set.

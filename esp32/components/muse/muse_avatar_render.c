@@ -84,6 +84,27 @@ bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const ui
              * multiplications and unnecessary neighbor reads on moving frames. */
             bool mix_y=wy>=8 && wy<24;
             if(wy>=24)upper=lower;
+            /* A 192 px movie at 320 px repeats five horizontal phases for
+             * each three source pixels. Preserve horizontal rounding before
+             * vertical averaging, including on partial LVGL bands. */
+            if(!alpha && source_w==192 && w==320 && start==left && stop==left+319) {
+                uint16_t *out=row+start-x0;
+                if(!mix_y) {
+                    for(int i=0;i<192;i+=3,out+=5) {
+                        uint16_t a=upper[i],b=upper[i+1],c=upper[i+2];
+                        out[0]=a;out[1]=average(a,b);out[2]=b;out[3]=average(b,c);out[4]=c;
+                    }
+                } else {
+                    for(int i=0;i<192;i+=3,out+=5) {
+                        uint16_t a=upper[i],b=upper[i+1],c=upper[i+2];
+                        uint16_t p=lower[i],q=lower[i+1],r=lower[i+2];
+                        out[0]=average(a,p);out[2]=average(b,q);out[4]=average(c,r);
+                        out[1]=average(average(a,b),average(p,q));
+                        out[3]=average(average(b,c),average(q,r));
+                    }
+                }
+                continue;
+            }
             for(int x=start;x<=stop;x++,fx+=step_x) {
                 int sx_fp=fx<0?0:fx>max_x?max_x:fx;
                 int sx=sx_fp>>16,sx1=sx+1<source_w?sx+1:sx;

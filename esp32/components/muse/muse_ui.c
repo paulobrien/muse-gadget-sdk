@@ -364,7 +364,7 @@ static void on_flush_start(lv_event_t *e)
     bool dot = muse_turn_dot_shown() != MUSE_TURN_DOT_OFF;   /* the turn dot: the same way, after the ring */
     bool glass = false;
 #if MUSE_GLASS
-    glass = s_glass && !s_panel_edge && s_glass->mode != GLASS_OFF;
+    glass = s_glass && (!s_panel_edge || s_glass->ribbon_only) && s_glass->mode != GLASS_OFF;
 #endif
     if (!ring && !dot && !glass) {
         return;
@@ -5051,9 +5051,19 @@ static void glass_tick(bool timed)
     muse_outfit_t pair = {0};
     if (muse_theme_mode() == MUSE_THEME_AUTO) pair = muse_theme_outfit();
     bool panel = muse_edge_mode(mode, level, pair.main, pair.second);
+    g->ribbon_only = panel && muse_glass_wave(mode);
     if (panel) {
-        g->mode = mode;
-        g->ms = now;
+        /* The physical edge keeps moving between LVGL refreshes. Only
+         * invalidate the small level strip. LVGL still owns the mic ring. */
+        if (g->ribbon_only) {
+            muse_glass_frame(g, mode, now, level, tilt.x, tilt.y, pair.main, pair.second, wave_y);
+            glass_wave_dirty(wave_y);
+            atomic_fetch_add(&s_glass_frames, 1);
+            lv_timer_ready(lv_display_get_refr_timer(lv_display_get_default()));
+        } else {
+            g->mode = mode;
+            g->ms = now;
+        }
         atomic_store(&s_glass_mode, mode);
         if (!s_panel_edge) {
             s_panel_edge = true;

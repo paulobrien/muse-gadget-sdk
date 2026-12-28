@@ -332,7 +332,7 @@ void muse_edge_init(int w,int h,int radius)
 bool muse_edge_mode(glass_mode_t mode,unsigned level,uint32_t primary,uint32_t secondary)
 {
     if(!s_edge) return false;
-    bool draw=mode==GLASS_HOME || mode==GLASS_BUSY || mode==GLASS_REPLY;
+    bool draw=mode==GLASS_HOME || mode==GLASS_BUSY || mode==GLASS_REPLY || mode==GLASS_LISTEN;
     if(!draw) {
         atomic_store(&edge_epoch,0);
         edge_enabled=false;

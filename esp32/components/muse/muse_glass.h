@@ -16,7 +16,7 @@ typedef struct {
     glass_row_t rows[GLASS_ROWS];
     uint16_t samples[GLASS_PIXELS];
     uint16_t film[128*80];
-    bool panel_order;
+    bool panel_order, ribbon_only;
     uint16_t rays[GLASS_ANGLES][2];
     uint16_t ribbon[GLASS_WAVE][2*GLASS_HALF+1];
     int16_t sine[1024];

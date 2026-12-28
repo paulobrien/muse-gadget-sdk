@@ -160,6 +160,10 @@ void muse_glass_frame(muse_glass_t *g,glass_mode_t mode,uint32_t ms,unsigned lev
     g->follow_y=blend(g->follow_y,g->tilt_y,alpha);
     g->phase+=min_i(160,dt)*(mode==GLASS_BUSY?335:mode==GLASS_HOME?87:143);
     int phase=(g->phase>>8)&1023;
+    if(g->ribbon_only) {
+        if(muse_glass_wave(mode)) ribbon(g,(ms*5u/4u)&1023);
+        return;
+    }
     int tx=g->follow_x,ty=g->follow_y;
     int rot=(tx*5-ty*3)/15;
     int fx=tx/12,fy=ty/12;
@@ -178,7 +182,7 @@ void muse_glass_frame(muse_glass_t *g,glass_mode_t mode,uint32_t ms,unsigned lev
         g->rays[i][0]=(uint16_t)(((unsigned)outer&1023)>>3)*80+10;
         g->rays[i][1]=(uint16_t)(((unsigned)inner&1023)>>3)*80+10+shift;
     }
-    if(muse_glass_wave(mode)) ribbon(g,(ms*5u/4u)&1023);
+    if(!g->panel_order && muse_glass_wave(mode)) ribbon(g,(ms*5u/4u)&1023);
 }
 
 static inline void apply(uint16_t *p,uint16_t px,bool swapped)
@@ -197,7 +201,7 @@ void muse_glass_paint(const muse_glass_t *g,void *base,int stride,int x,int y,in
         uint16_t *line=(uint16_t *)((uint8_t *)base+(j-y)*stride);
         int bottom=j>=g->h/2;
         const glass_row_t *row=g->rows+(bottom?g->h-1-j:j);
-        for(int right=0;right<2;right++) {
+        for(int right=0;!g->ribbon_only && right<2;right++) {
             int start=max_i(x,right?g->w-row->end:row->start);
             int end=min_i(x+width,right?g->w-row->start:row->end);
             unsigned flip=(right?511:0)^(bottom?1023:0);

@@ -15,7 +15,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void movie_rows(void) {
+    static uint16_t pixels[192*192], scaled[320*320], reference[320*320];
+    static uint8_t opaque[192*192];
+    memset(opaque,255,sizeof opaque);
+    for(unsigned i=0;i<192*192;i++) pixels[i]=(uint16_t)(i*19121u+(i*i>>4));
+    muse_avatar_pixels_t movie={pixels,192,192};
+    for(int zoom=900;zoom<=1000;zoom+=20) {
+        muse_avatar_transform_t t={1000,zoom,0,MUSE_AVATAR_FAST_SMOOTH};
+        assert(muse_avatar_blit_transform(&movie,320,&t,0,scaled,320,0,319,0,319));
+        assert(muse_avatar_blit_alpha_transform(&movie,opaque,320,&t,0,reference,320,0,319,0,319));
+        assert(!memcmp(scaled,reference,sizeof scaled));
+    }
+}
+
 int main(void) {
+    movie_rows();
     uint16_t src[] = {0xf800, 0x07e0, 0x001f, 0xffff, 0x1234, 0xabcd};
     muse_avatar_pixels_t image = {src, 3, 2};
     for (int size = 1; size <= 512; size += 17) {

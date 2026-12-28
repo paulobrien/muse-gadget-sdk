@@ -203,7 +203,14 @@ static uint16_t rgb(int y,int u,int v) {
 }
 unsigned muse_avatar_motion_cached_coverage(const uint8_t source[32],const uint8_t binding[32]) {
     muse_avatar_pack_t pack;
-    uint8_t *bytes=load_pack(source,binding,&pack,NULL);
+    bool low_memory=false;
+    uint8_t *bytes=load_pack(source,binding,&pack,&low_memory);
+    if(low_memory && muse_avatar_motion_playing()) {
+        /* A busy decoder can crowd out the cache check. Retry without it
+         * before treating an installed animation as a cache miss. */
+        if(muse_avatar_motion_yield(true)) bytes=load_pack(source,binding,&pack,NULL);
+        muse_avatar_motion_yield(false);
+    }
     if(!bytes)return 0;
     heap_caps_free(bytes);
     return pack.coverage;
