@@ -70,6 +70,11 @@ bool app_resetup_open(void);
 // Remembers a Wi-Fi network first among the saved ones (hidden: it doesn't
 // broadcast its name), or with an empty ssid forgets them all.
 void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden);
+// Moves a saved network first as it's saved (its password, kind and proxy),
+// for the join of the one just chosen. False, changing nothing, when it isn't
+// saved, can't be read whole or joined as saved, is of a kind this build
+// can't join, or the move isn't stored (what it changed is put back).
+bool app_wifi_choose(const char *ssid);
 // Forgets one saved network; the next takes its place if it was first.
 bool app_wifi_forget(const char *ssid);
 

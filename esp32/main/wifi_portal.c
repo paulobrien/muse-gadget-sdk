@@ -2,6 +2,7 @@
 // Runs on the Wi-Fi keeper. Only the UI can request a provisioning session.
 #include "app.h"
 #include "muse_wifi_portal.h"
+#include "muse_restart.h"
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
@@ -273,7 +274,11 @@ static muse_portal_state_t hotspot(session_t *s) {
         // Never leave a setup AP running on failure. A reboot also restores
         // the station from the existing configuration if the driver fails.
         if (esp_netif_is_netif_up(ap) || esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
-            esp_wifi_start() != ESP_OK) esp_restart();
+            esp_wifi_start() != ESP_OK) {
+            // The keeper can run on a PSRAM stack. Restart on the dedicated task.
+            muse_restart_failure_soon();
+            return PORTAL_UNAVAILABLE;
+        }
     }
     esp_netif_destroy_default_wifi(ap);
     return result;
