@@ -2004,6 +2004,15 @@ static void layout_read(int size)
  * small under the status line, and under it and the speaker button the
  * biggest page of reply text that fits inside the ring.
  */
+/* Leave a dark gutter between the top row and the bright moving lip. */
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#define FACE_ICONS_TOP 32
+#define FACE_STATE_TOP 49
+#else
+#define FACE_ICONS_TOP (20 + s_dy)
+#define FACE_STATE_TOP (40 + s_dy)
+#endif
+
 static void build_answer(lv_obj_t *face, int ring_in)
 {
     int spk_r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
@@ -2043,7 +2052,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
 
     s_ring_in = ring_in;
     l = &s_answers[ANSWER_READ];
-    int status_bottom = (muse_board->rim_controls ? 40 : 20 + s_dy) + 16 - s_h / 2;
+    int status_bottom = (muse_board->rim_controls ? 40 : FACE_ICONS_TOP) + 16 - s_h / 2;
     l->px = MUSE_PX_W * MINI_CELL_PX;
     l->y = status_bottom + 2 + l->px / 2;   /* its sparkles clear of the status line */
     l->align = LV_TEXT_ALIGN_CENTER;
@@ -2512,6 +2521,9 @@ static void build_screen(void)
      * whose blank bottom rows can tuck in behind the meter.
      */
     int ring_in = (s_w < s_h ? s_w : s_h) / 2 - ARC_INSET - ARC_WIDTH;   /* the ring's inner edge */
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    ring_in = s_w / 2 - GLASS_INSET - GLASS_ROUND_DEPTH;
+#endif
     int cap_h = 2 * lv_font_get_line_height(&lv_font_unscii_16) + CAPTION_LINE_SPACE;
     int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
     if (muse_board->round) {
@@ -2570,7 +2582,7 @@ static void build_screen(void)
     lv_obj_set_flex_flow(status, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(status, s_small ? 4 : 8, 0);
-    lv_obj_align(status, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 40 : s_small ? 1 : 20 + s_dy);
+    lv_obj_align(status, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 40 : s_small ? 1 : FACE_ICONS_TOP);
     s_mute_icon = muse_board->audio_init && !s_home ? make_label(status, &lv_font_montserrat_14, COLOR_DIM) : NULL;
     s_wifi_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
     s_ble_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
@@ -2587,7 +2599,7 @@ static void build_screen(void)
     /* Sentence case in the UI font; the compact layout keeps its 8 px cell. */
     s_state_lbl = make_label(face, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20, 0xffffff);
     lv_obj_set_style_text_letter_space(s_state_lbl, s_small ? 1 : 0, 0);
-    lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 64 : s_small ? 22 : 40 + s_dy);
+    lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 64 : s_small ? 22 : FACE_STATE_TOP);
     lv_obj_set_flag(s_state_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
 
     /* This gadget's own name, dim under the state while it's unpaired: with
@@ -3288,6 +3300,9 @@ static void build_overlays(void)
     /* One indicator per tile, in column order. */
     muse_home_geom_t dg;
     muse_home_geom(s_w, s_h, muse_board->round, muse_board->corner_px, &dg);
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    dg.dot_cy = s_h - GLASS_INSET - GLASS_ROUND_DEPTH - dg.dot_d / 2 - 8;
+#endif
     s_dot_d = dg.dot_d;
     for (int i = 0; i < s_ndots; i++) {
         lv_obj_t *d = lv_obj_create(scr);
@@ -4368,12 +4383,17 @@ static void update_status(muse_mode_t mode, float now)
 #endif
     }
     /* The round face reserves a meter and two caption rows. Give back
-     * 16 px only at rest. Follow the animation target rather than its
+     * their space only at rest. Follow the animation target rather than its
      * current position so each transition runs exactly once. */
     int face_y = s_big_y;
 #if AMOLED_FACE && (CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
     if (!s_home && mode == MUSE_MODE_IDLE && !shown[0] && !muse_voice_in_call()) {
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        /* The caption chord moved up 15 px. Keep the relaxed idle pose. */
+        face_y += 31;
+#else
         face_y += 16;
+#endif
     }
     if (!s_home && answer < 0 && s_answer < 0 && face_y != s_to_y) {
         move_muse(s_canvas_px, face_y);
@@ -5118,7 +5138,14 @@ static void orient_hint(lv_obj_t *icon, const muse_button_hint_t *hint, unsigned
         lv_obj_align(icon, turn == 2 ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
                      turn == 2 ? -hint->x : hint->x, turn == 2 ? -hint->y : hint->y);
     } else {
-        muse_xy_t p = muse_inverse_vector(hint->x, hint->y, turn);
+        int x = hint->x, y = hint->y;
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        /* Scale the physical hint centres before turning. The outer corner
+         * of the 28 x 32 power glyph then stays within radius 203. */
+        x = x * 10 / 11;
+        y = y * 10 / 11;
+#endif
+        muse_xy_t p = muse_inverse_vector(x, y, turn);
         lv_obj_align(icon, LV_ALIGN_CENTER, p.x, p.y);
     }
 }

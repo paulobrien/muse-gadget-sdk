@@ -7,7 +7,14 @@
  * owns the shadow. A session starts completely unseeded, so partial
  * refreshes can never expose content from an earlier screen. */
 typedef struct { int x,y,w,h,at; } glass_window_t;
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+#if defined(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C) && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+enum { EDGE_WINDOWS=40, EDGE_PIXELS=42000 };
+#else
 enum { EDGE_WINDOWS=40, EDGE_PIXELS=60000 };
+#endif
 typedef struct {
     muse_glass_t lens;
     glass_window_t win[EDGE_WINDOWS];
@@ -20,7 +27,10 @@ typedef struct {
 static inline bool glass_edge_init(glass_edge_t *e,int w,int h,int radius)
 {
     if(!e || !muse_glass_init(&e->lens,w,h,radius)) return false;
-    static const int circle[]={0,16,34,48,68,92,120,152,194,272,314,346,374,398,418,432,450,466};
+    /* Each non-empty round window fits one four-row DMA buffer.
+     * The two blank caps need no transfer. Mirror about the equator. */
+    static const int circle[]={0,4,12,22,30,42,54,72,92,116,136,162,198,
+                               268,304,330,350,374,394,412,426,436,444,454,462,466};
     static const int panel[]={0,34,50,398,414,448};
     if(!((w==466 && h==466) || (w==368 && h==448))) return false;
     const int *split=w==h?circle:panel;
@@ -72,9 +82,18 @@ static inline uint16_t glass_edge_colour(const muse_glass_t *g,unsigned sample)
 static inline void glass_edge_fill(const glass_edge_t *e,uint16_t *dst,int start,int n)
 {
     const uint16_t *p=e->pixel+start;
-    for(int t=0;t<n;t++) {
-        unsigned at=start+t;
-        dst[t]=(e->ink[at>>3]&(1u<<(at&7)))?p[t]:glass_edge_colour(&e->lens,p[t]);
+    for(int t=0;t<n;) {
+        unsigned at=start+t, mask=e->ink[at>>3];
+        int count=8-(at&7);
+        if(count>n-t) count=n-t;
+        /* Most of the perimeter is clear. Read the PSRAM bitmap once per
+         * group, including partial groups at either end of a DMA piece. */
+        if(!mask) {
+            for(int end=t+count;t<end;t++) dst[t]=glass_edge_colour(&e->lens,p[t]);
+        } else {
+            for(int end=t+count;t<end;t++)
+                dst[t]=(mask&(1u<<((start+t)&7)))?p[t]:glass_edge_colour(&e->lens,p[t]);
+        }
     }
 }
 

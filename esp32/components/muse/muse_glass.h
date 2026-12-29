@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 /* RGB565, one polar quadrant. Bits 6..13 are the direction, 0..5 the depth
- * in units of 5/8 pixel. The two surfaces of the lens move independently. */
-enum { GLASS_ROWS = 233, GLASS_INSET = 5, GLASS_DEPTH = 28,
+ * in units of 5/8 of a reference pixel. The two surfaces of the lens move independently. */
+enum { GLASS_ROWS = 233, GLASS_INSET = 5, GLASS_DEPTH = 28, GLASS_ROUND_DEPTH = 21,
        GLASS_ANGLES = 1024, GLASS_PIXELS = 11200, GLASS_WAVE = 204, GLASS_HALF = 15 };
 typedef enum { GLASS_OFF, GLASS_HOME, GLASS_LISTEN, GLASS_BUSY, GLASS_REPLY,
                GLASS_NOTE, GLASS_SAVED } glass_mode_t;

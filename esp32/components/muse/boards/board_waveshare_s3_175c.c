@@ -61,7 +61,14 @@ static const char *TAG = "board";
 #if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_ENHANCED_UI
 /* Bound the time a single LVGL band owns the bus and keep room for
  * the current avatar pack when the panel shadow and wake engine coexist. */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_UI_THEME && CONFIG_MUSE_OUTFIT_COLORS && \
+    CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION && CONFIG_MUSE_MOTION_GESTURES
+/* Reinvest 29,824 of the 40,500 bytes saved by the slimmer panel cache.
+ * A 320-square canvas now takes five LVGL bands instead of seven. */
+#define DRAW_BUF_LINES 48
+#else
 #define DRAW_BUF_LINES 32
+#endif
 #else
 #define DRAW_BUF_LINES 118
 #endif
