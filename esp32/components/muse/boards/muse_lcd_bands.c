@@ -878,6 +878,31 @@ static void te_band(int y1, int y2, size_t bytes)
  */
 /* One band LVGL sent: its pieces, each copied while the one before is on
  * the wire. A piece that never comes back gives the rest of the band up. */
+/* QSPI framing of the CO5300 family (and most QSPI AMOLED controllers):
+ * opcode 0x02 for a command, 0x32 for pixels on four lines. */
+#define QSPI_CMD(c) ((0x02 << 24) | ((c) << 8))
+#define QSPI_PIXELS(c) ((0x32 << 24) | ((c) << 8))
+
+#if PANEL_EDGE && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+/* Like send_frame, open one physical CO5300 window and stream its
+ * successive pieces. Nothing else writes the panel inside a band.
+ * Exclusive end coordinates become inclusive after applying the gap. */
+static esp_err_t round_band_write(const band_t *b, int y, const void *data, size_t bytes)
+{
+    if (y == b->y1) {
+        int x1 = b->x1 + s_gap_x, x2 = b->x2 - 1 + s_gap_x;
+        int y1 = b->y1 + s_gap_y, y2 = b->y2 - 1 + s_gap_y;
+        esp_err_t err = esp_lcd_panel_io_tx_param(s_io, QSPI_CMD(0x2A),
+                                                  (uint8_t[]){ x1 >> 8, x1, x2 >> 8, x2 }, 4);
+        if (err != ESP_OK) return err;
+        err = esp_lcd_panel_io_tx_param(s_io, QSPI_CMD(0x2B),
+                                        (uint8_t[]){ y1 >> 8, y1, y2 >> 8, y2 }, 4);
+        if (err != ESP_OK) return err;
+    }
+    return esp_lcd_panel_io_tx_color(s_io, QSPI_PIXELS(y == b->y1 ? 0x2C : 0x3C), data, bytes);
+}
+#endif
+
 static void send_band_pieces(const band_t *b, int *k);
 static void send_band(const band_t *b, int *k)
 {
@@ -951,6 +976,21 @@ static void send_band_pieces(const band_t *b, int *k)
             return;
         }
         SEND_AT("in esp_lcd_panel_draw_bitmap");
+#if PANEL_EDGE && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        if (b->epoch && b->y2 - b->y1 > rows) {
+            if (round_band_write(b, y, s_chunk[*k], (size_t)h * row) != ESP_OK) {
+                /* No previous piece is in flight after wire_idle. Never
+                 * continue a broken window from an uncertain position. */
+                xSemaphoreGive(s_chunk_free);
+                s_chunks_out = 0;
+                s_redraw = true;
+                band_failed(b->gen);
+                return;
+            }
+            *k ^= 1;
+            continue;
+        }
+#endif
         esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, b->x1, y, b->x2, y + h, s_chunk[*k]);
         if (err != ESP_OK) {
             xSemaphoreGive(s_chunk_free);
@@ -993,6 +1033,12 @@ static void send_bands(void *arg)
 #if PANEL_EDGE
         TickType_t wait=edge_wait(&k);
         if(!xQueueReceive(s_bands,&b,wait)) continue;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        /* A queued band can arrive at the very end of the rim timer.
+         * Service a due reflection before entering the scan wait. */
+        if (b.data && b.epoch && edge_due && (int32_t)(edge_due - (unsigned)esp_timer_get_time()) <= 0)
+            edge_wait(&k);
+#endif
 #else
         xQueueReceive(s_bands, &b, portMAX_DELAY);
 #endif
@@ -1083,10 +1129,6 @@ void muse_lcd_bands_set_gap(int x, int y)
     s_gap_y = y;
 }
 
-/* QSPI framing of the CO5300 family (and most QSPI AMOLED controllers):
- * opcode 0x02 for a command, 0x32 for pixels on four lines. */
-#define QSPI_CMD(c) ((0x02 << 24) | ((c) << 8))
-#define QSPI_PIXELS(c) ((0x32 << 24) | ((c) << 8))
 
 /*
  * On the send task: one window for the whole frame, then the pieces as

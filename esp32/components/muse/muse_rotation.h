@@ -63,8 +63,18 @@ static inline void muse_rotate_piece(uint16_t *dst, const uint16_t *src,
         for (int y = 0; y < h; ++y) {
             int x = q == 1 ? first : w - first - rows;
             const uint16_t *in = src + y * w + x;
-            for (int i = 0; i < rows; ++i)
-                dst[q == 1 ? i*h + h-1-y : (rows-1-i)*h + y] = in[i];
+            int step = q == 1 ? h : -h;
+            int at = q == 1 ? h - 1 - y : (rows - 1) * h + y;
+            int i = 0;
+            /* Each quarter-turn maps a contiguous source run into a
+             * column of the DMA buffer. Hoist direction out of the loop. */
+            for (; i + 3 < rows; i += 4, at += 4 * step) {
+                dst[at] = in[i];
+                dst[at + step] = in[i + 1];
+                dst[at + 2 * step] = in[i + 2];
+                dst[at + 3 * step] = in[i + 3];
+            }
+            for (; i < rows; i++, at += step) dst[at] = in[i];
         }
     }
 }
