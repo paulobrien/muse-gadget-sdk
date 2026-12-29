@@ -21,11 +21,22 @@ static void movie_rows(void) {
     memset(opaque,255,sizeof opaque);
     for(unsigned i=0;i<192*192;i++) pixels[i]=(uint16_t)(i*19121u+(i*i>>4));
     muse_avatar_pixels_t movie={pixels,192,192};
-    for(int zoom=900;zoom<=1000;zoom+=20) {
-        muse_avatar_transform_t t={1000,zoom,0,MUSE_AVATAR_FAST_SMOOTH};
+    for(int width=950;width<=1000;width+=50)
+    for(int zoom=900;zoom<=1000;zoom+=10) {
+        muse_avatar_transform_t t={width,zoom,0,MUSE_AVATAR_FAST_SMOOTH};
         assert(muse_avatar_blit_transform(&movie,320,&t,0,scaled,320,0,319,0,319));
         assert(muse_avatar_blit_alpha_transform(&movie,opaque,320,&t,0,reference,320,0,319,0,319));
         assert(!memcmp(scaled,reference,sizeof scaled));
+        if(width==950 && zoom==950) {
+            for(int i=0;i<8;i++) for(int j=0;j<320;j++) {
+                assert(!scaled[i*320+j] && !scaled[(319-i)*320+j]);
+                assert(!scaled[j*320+i] && !scaled[j*320+319-i]);
+            }
+            memset(reference,255,sizeof reference);
+            for(int x=0;x<320;x+=80)
+                assert(muse_avatar_blit_transform(&movie,320,&t,0,reference+x,320,x,x+79,0,319));
+            assert(!memcmp(scaled,reference,sizeof scaled));
+        }
     }
 }
 

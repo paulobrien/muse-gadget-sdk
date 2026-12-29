@@ -343,6 +343,11 @@ static lv_obj_t *s_cover;
 #if CONFIG_MUSE_REPLY_NOTIFY
 static lv_obj_t *s_flash;   /* white veil that blinks when a reply arrives */
 #endif
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#define ROUND_CALL_MIC 1
+static lv_obj_t *s_call_mic;
+static bool s_call_mic_on;
+#endif
 static bool s_mic_ring_ready;   /* muse_mic_ring.h: painted at flush (on_flush_start) */
 
 /*
@@ -368,6 +373,9 @@ static void ring_fill(uint8_t *row, int x, int w, int a, int b, bool swapped)
 static void on_flush_start(lv_event_t *e)
 {
     bool ring = muse_mic_ring_on();
+#if ROUND_CALL_MIC
+    if (s_call_mic_on) ring = false;
+#endif
     bool dot = muse_turn_dot_shown() != MUSE_TURN_DOT_OFF;   /* the turn dot: the same way, after the ring */
     bool glass = false;
 #if MUSE_GLASS
@@ -3545,6 +3553,15 @@ static void build_overlays(void)
     /* The mic ring (muse_mic_ring.h): painted into every area on its way to
      * the panel, over everything LVGL draws (on_flush_start). */
     lv_display_add_event_cb(lv_display_get_default(), on_flush_start, LV_EVENT_FLUSH_START, NULL);
+#if ROUND_CALL_MIC
+    /* The system layer keeps the recording indicator above the avatar. */
+    if (s_glass) {
+        s_call_mic = make_mic(lv_layer_sys(), 16);
+        color_mic(s_call_mic, MUSE_MIC_RING_RGB);
+        lv_obj_align(s_call_mic, LV_ALIGN_TOP_MID, 44, 33);
+        lv_obj_add_flag(s_call_mic, LV_OBJ_FLAG_HIDDEN);
+    }
+#endif
     s_mic_ring_ready = true;
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);
@@ -3565,9 +3582,23 @@ static void mic_ring_sync(void)
 {
     static uint32_t gen;
     uint32_t g = muse_mic_ring_generation();
-    if (s_mic_ring_ready && g != gen) {
+    if (!s_mic_ring_ready) return;
+    bool changed = g != gen;
+#if ROUND_CALL_MIC
+    /* Only a glowing, visible call face can substitute the mic glyph.
+     * Recheck on page changes even when the microphone stays open. */
+    bool compact = s_call_mic && s_glass && muse_mic_ring_on() && muse_voice_in_call() &&
+                   s_avatar_up && s_face_active && !s_dark &&
+                   s_glass->mode >= GLASS_HOME && s_glass->mode <= GLASS_REPLY;
+    if (compact != s_call_mic_on) {
+        s_call_mic_on = compact;
+        lv_obj_set_flag(s_call_mic, LV_OBJ_FLAG_HIDDEN, !compact);
+        changed = true;
+    }
+#endif
+    if (changed) {
         gen = g;
-        invalidate_ring();   /* its band only, not the screen */
+        invalidate_ring();
     }
 }
 
@@ -4338,6 +4369,13 @@ static void update_status(muse_mode_t mode, float now)
     } else if (presence == MUSE_PRESENCE_APPROVAL) {
         ring = RING_RANGE;
     }
+#if ROUND_CALL_MIC
+    /* Call progress already has the moving light and voice ribbon. */
+    if (s_glass && s_avatar_up && muse_voice_in_call() && presence != MUSE_PRESENCE_APPROVAL) {
+        ring = 0;
+        spin = false;
+    }
+#endif
     if (s_ring && spin) {
         /* Move the indicator rather than rotate the arc: a rotation redraws
          * the whole ring, and with it the whole screen. */
@@ -4986,6 +5024,12 @@ static void frame_tick_body(void)
 #endif
         int breath=!video_frame && pose.mode==MUSE_MODE_IDLE?(int)((sinf(now*1.9634954f)+1.0f)*6):0;
         muse_avatar_transform_t transform={1000-(int)(bounce*30)-voice,1000-(int)(bounce*100)-voice-breath,-(int)(bounce*5),filter};
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        /* Keep all four sides inside the light. Leave the canvas, badge
+         * locations and the hit area unchanged. 320 * .95 = 304 pixels. */
+        transform.zoom_x=950-(int)(bounce*30)-voice;
+        transform.zoom_y=950-(int)(bounce*50)-voice-breath;
+#endif
         if(transform.zoom_y<900)transform.zoom_y=900;
         if (!s_avatar_visible || personal->revision != s_avatar_revision ||
             s_canvas_px*transform.zoom_x/1000!=s_canvas_px*s_avatar_transform.zoom_x/1000 ||
@@ -5374,6 +5418,9 @@ static void frame_tick(lv_timer_t *timer)
 #endif
 #if MUSE_GLASS
     glass_tick(false);
+#if ROUND_CALL_MIC
+    mic_ring_sync();
+#endif
 #endif
 }
 

@@ -306,6 +306,8 @@ class AvatarMotionRuntime(unittest.TestCase):
             (stage / 'test.c').write_text("""#include <assert.h>
 #include <string.h>
 #define CONFIG_MUSE_AVATAR_WHITE_MATTE 1
+#define CONFIG_MUSE_BOARD_WAVESHARE_S3_175C 1
+#define CONFIG_MUSE_S3_CONVERSATION 1
 #define CONFIG_MUSE_ENHANCED_UI 1
 #include "motion.c"
 int main(void) {
@@ -319,6 +321,15 @@ int main(void) {
     memset(pix,255,240*240*sizeof(*pix));
     black_surround(pix,240,240,queue);
     for(int i=0;i<240*240;i++)assert(pix[i]==0);
+    memset(pix,255,192*192*sizeof(*pix));
+    fade_movie_edges(pix,192,192);
+    for(int x=0;x<192;x++) {
+        assert(!pix[191*192+x] && !pix[x]);
+        for(int y=180;y<192;y++)assert(pix[y*192+x]==pix[y*192+191-x]);
+    }
+    assert(pix[186*192+16]==0xffff);
+    assert(pix[188*192+16]==muse_avatar_fade_rgb565(0xffff,166));
+    assert(pix[188*192+96]==muse_avatar_fade_rgb565(0xffff,40));
     free(pix);
     free(queue);
     return 0;

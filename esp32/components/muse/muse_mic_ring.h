@@ -24,6 +24,8 @@
  * #E53935. The enhanced Waveshare 1.8 uses a 4 px stroke inset 4 px,
  * the 1.75 family a 5 px stroke inset 3 px. Other panels retain the
  * edge-to-edge 2.2% indicator. Both paths follow the visible shape.
+ * The 1.75C glowing call face shows a red microphone instead while
+ * capturing. Other pages, including Voice Notes, retain the ring.
  *
  * The voice loops say when capture starts and stops (muse_mic_ring_set).
  * LVGL draws it from muse_mic_ring_row() on its system layer (muse_ui.c); pictures drawn

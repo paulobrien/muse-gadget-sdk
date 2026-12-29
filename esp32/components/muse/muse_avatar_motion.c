@@ -254,6 +254,37 @@ static void black_surround(uint16_t *p,unsigned w,unsigned h,uint16_t *queue) {
         if(i+w<n) visit_white(p,queue,&tail,i+w);
     }
 }
+#if CONFIG_MUSE_S3_CONVERSATION
+static void fade_movie_edges(uint16_t *pixels,int w,int h) {
+    // Constant, narrow smoothstep ramps. No per-frame edge detection to flicker.
+    static const unsigned char side[5]={0,27,90,166,229};
+    static const unsigned char hem[12]={0,5,19,40,66,96,128,160,190,216,237,251};
+    for(int y=0;y<h;y++) {
+        unsigned v=y<5?side[y]:h-1-y<12?hem[h-1-y]:256;
+        for(int x=0;x<w;x++) {
+            if(v==256 && x==5)x=w-5;
+            unsigned u=x<5?side[x]:x>=w-5?side[w-1-x]:256;
+            unsigned vertical=v;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+            /* Hands reach the bottom at either side of the round face.
+             * Use the short side ramp there, blending across the sleeves
+             * into the longer centre fade. No frame-dependent thresholds. */
+            if(w>=12 && y>=h-12) {
+                int edge=x<w/2?x:w-1-x;
+                int t=(edge-w/6)*256/(w/6);
+                if(t<0)t=0;
+                if(t>256)t=256;
+                unsigned hand=h-1-y<5?side[h-1-y]:256;
+                vertical=(hand*(256-t)+v*t+128)>>8;
+            }
+#endif
+            unsigned a=(vertical*u+128)>>8;
+            uint16_t *p=pixels+y*w+x;
+            *p=muse_avatar_fade_rgb565(*p,a);
+        }
+    }
+}
+#endif
 #endif
 static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch,uint8_t *scratch) {
     if(!pic->y || !pic->u || !pic->v || pic->w!=w || pic->h!=h || pic->y_stride<w || pic->c_stride<w/2) return NULL;
@@ -266,19 +297,7 @@ static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned e
     /* The decoder input can be reused after copying the complete picture. */
     black_surround(pixels,w,h,(uint16_t *)scratch);
 #if CONFIG_MUSE_S3_CONVERSATION
-    // Constant, narrow smoothstep ramps. No per-frame edge detection to flicker.
-    static const unsigned char side[5]={0,27,90,166,229};
-    static const unsigned char hem[12]={0,5,19,40,66,96,128,160,190,216,237,251};
-    for(int y=0;y<h;y++) {
-        unsigned v=y<5?side[y]:h-1-y<12?hem[h-1-y]:256;
-        for(int x=0;x<w;x++) {
-            if(v==256 && x==5)x=w-5;
-            unsigned u=x<5?side[x]:x>=w-5?side[w-1-x]:256;
-            unsigned a=(v*u+128)>>8;
-            uint16_t *p=pixels+y*w+x;
-            *p=muse_avatar_fade_rgb565(*p,a);
-        }
-    }
+    fade_movie_edges(pixels,w,h);
 #endif
 #else
     (void)scratch;

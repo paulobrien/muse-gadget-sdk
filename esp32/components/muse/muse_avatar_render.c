@@ -22,6 +22,23 @@ static uint16_t average(uint16_t a,uint16_t b) {
     return (uint16_t)((a&b)+(((a^b)&0xf7deu)>>1));
 }
 
+/* 192 to 304 is exactly 12 to 19. For a full movie row these are the
+ * same nearest half-pixel phases as the clipped path below. Round each
+ * horizontal average before mixing rows, including at the group seams. */
+static inline void movie_304(uint16_t *dst,const uint16_t *u,const uint16_t *v,bool mix) {
+    for(int x=0;x<192;x+=12,dst+=19,u+=12,v+=12) {
+#define POINT(i) (mix ? average(u[i],v[i]) : u[i])
+#define HALF(i) (mix ? average(average(u[i],u[(i)+1]),average(v[i],v[(i)+1])) : average(u[i],u[(i)+1]))
+        dst[0]=POINT(0); dst[1]=HALF(0); dst[2]=POINT(1); dst[3]=HALF(1);
+        dst[4]=HALF(2); dst[5]=POINT(3); dst[6]=HALF(3); dst[7]=POINT(4);
+        dst[8]=POINT(5); dst[9]=HALF(5); dst[10]=POINT(6); dst[11]=POINT(7);
+        dst[12]=HALF(7); dst[13]=POINT(8); dst[14]=HALF(8); dst[15]=HALF(9);
+        dst[16]=POINT(10); dst[17]=HALF(10); dst[18]=POINT(11);
+#undef HALF
+#undef POINT
+    }
+}
+
 static uint16_t sample(const uint16_t *row,int x,const uint16_t *base,const uint8_t *alpha,uint16_t bg) {
     uint16_t p=row[x];
     if(!alpha)return p;
@@ -84,6 +101,10 @@ bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const ui
              * multiplications and unnecessary neighbor reads on moving frames. */
             bool mix_y=wy>=8 && wy<24;
             if(wy>=24)upper=lower;
+            if(!alpha && source_w==192 && w==304 && start==left && stop==left+303) {
+                movie_304(row+start-x0,upper,lower,mix_y);
+                continue;
+            }
             /* A 192 px movie at 320 px repeats five horizontal phases for
              * each three source pixels. Preserve horizontal rounding before
              * vertical averaging, including on partial LVGL bands. */
