@@ -279,6 +279,36 @@ static void update_tileview_swipe(void)
     }
 }
 
+#if MUSE_GLASS
+static atomic_bool s_swipe_paused;
+static atomic_uint s_swipe_count;
+static void glass_tick(bool timed);
+
+/* LVGL can end the drag before it starts the snap animation. Recheck
+ * ownership at frame time, including cancelled drags back to this tile. */
+static void swipe_pause(bool paused)
+{
+    if (atomic_load(&s_swipe_paused) == paused) return;
+    atomic_store(&s_swipe_paused, paused);
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+    muse_avatar_motion_swiping(paused);
+#endif
+    if (paused) {
+        atomic_fetch_add(&s_swipe_count, 1);
+        s_glass_visible = false;
+        glass_tick(false);   /* retire panel work before the first moving frame */
+    }
+}
+
+static void tile_scroll_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == s_tv &&
+        (lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN || lv_obj_is_scrolling(s_tv))) {
+        swipe_pause(true);
+    }
+}
+#endif
+
 static void tile_changed_cb(lv_event_t *e)
 {
     lv_obj_t *tv = lv_event_get_target(e);
@@ -1627,7 +1657,7 @@ static int caption_band_h(void)
 #define SMALL_BAND_Y ((s_tall || s_tv) ? -30 : -3)
 #endif
 
-#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT || (CONFIG_MUSE_LATEST_REPLY && !AMOLED_FACE)
 /* A caption's font off a small screen's band: caption_font(), or with
  * CONFIG_MUSE_LATIN_FONT, Unifont's 8x16 for the whole of a caption with
  * accented letters and no CJK. */
@@ -1911,7 +1941,11 @@ static void set_answer(int which, int face_y)
 static bool fits_across(int w, int y, int ring_in)
 {
     if (!muse_board->round) {
+#if MUSE_GLASS
+        return w <= s_w - 2 * (GLASS_INSET + GLASS_DEPTH + 3);
+#else
         return w <= s_w - 16;
+#endif
     }
     int r = ring_in - 6;
     return w * w / 4 + y * y <= r * r;
@@ -2010,24 +2044,44 @@ static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t *copy)
 #endif
 }
 
+#if AMOLED_FACE
+static const lv_font_t *amoled_reply(void)
+{
+    static lv_font_t copy;
+    return reply_font(&lv_font_montserrat_20, &copy);
+}
+
+#if CONFIG_MUSE_LATEST_REPLY
+static const lv_font_t *latest_reply_font(const char *text)
+{
+    (void)text;
+    return amoled_reply();
+}
+#endif
+#endif
+
 /*
  * The read layout for Text size `size`: the biggest page of reply text that
- * fits inside the ring under Muse and the speaker button. Extra large is
- * unscii-16, doubled on screens 400 px and wider, as replies were before the
- * setting; the others are Montserrat 14, 16, 20 and 28.
+ * fits inside the ring under Muse and the speaker button. Enhanced AMOLED
+ * screens use native Montserrat outlines at all five sizes.
  */
 static void layout_read(int size)
 {
-    static lv_font_t copies[4];
+    static lv_font_t copies[MUSE_TEXT_SIZES];
     static const lv_font_t *const SIZES[] = {
         [MUSE_TEXT_XSMALL] = &lv_font_montserrat_14,
         [MUSE_TEXT_SMALL] = &lv_font_montserrat_16,
         [MUSE_TEXT_MEDIUM] = &lv_font_montserrat_20,
         [MUSE_TEXT_LARGE] = &lv_font_montserrat_28,
+#if AMOLED_FACE && LV_FONT_MONTSERRAT_32
+        [MUSE_TEXT_XLARGE] = &lv_font_montserrat_32,
+#else
+        [MUSE_TEXT_XLARGE] = NULL,
+#endif
     };
     answer_layout_t *l = &s_answers[ANSWER_READ];
     s_read_size = size;
-    l->own_font = size < MUSE_TEXT_XLARGE;
+    l->own_font = SIZES[size] != NULL;
     if (l->own_font) {
         l->font = reply_font(SIZES[size], &copies[size]);
         l->scale = 1;
@@ -2089,11 +2143,16 @@ static void build_answer(lv_obj_t *face, int ring_in)
     muse_control_pos_t speaker = muse_speaker_position(s_w, s_h, muse_board->round,
                                                        ring_in, spk_r, mirrored);
     int spk_x = speaker.x, spk_y = speaker.y;
+#if AMOLED_FACE
+    const lv_font_t *font = amoled_reply();
+#else
     const lv_font_t *font = caption_font();
+#endif
     int cw = lv_font_get_glyph_width(font, 'M', ' ');
     int pitch = lv_font_get_line_height(font) + CAPTION_LINE_SPACE;
 
     answer_layout_t *l = &s_answers[ANSWER_HEARD];
+    l->own_font = AMOLED_FACE;
     int cell = s_canvas_px / MUSE_PX_W - 1;
     cell = cell > MINI_CELL_PX ? cell : MINI_CELL_PX;
     l->font = font;
@@ -2449,6 +2508,9 @@ static void on_volume_swipe(lv_event_t *e)
         int old_value = s_volume_swipe.value;
         if (muse_volume_swipe_move(&s_volume_swipe, point.x, point.y)) {
             s_volume_swiping = true;
+#if MUSE_GLASS
+            swipe_pause(true);
+#endif
             update_tileview_swipe();
             if (old_value != s_volume_swipe.value) muse_audio_set_volume(s_volume_swipe.value);
             bool speaker_on = muse_settings_speaker_on();
@@ -2504,7 +2566,11 @@ static void build_screen(void)
          * whether this board also has Status and the PSRAM reply reader. */
         int col = 0;
 #if CONFIG_MUSE_LATEST_REPLY
+#if AMOLED_FACE
+        muse_latest_reply_build(s_tv, latest_reply_font);
+#else
         muse_latest_reply_build(s_tv, caption_font_for);
+#endif
         ++col;
 #endif
         if (s_home) {
@@ -2532,6 +2598,10 @@ static void build_screen(void)
         s_settings = lv_tileview_add_tile(s_tv, col++, 0, LV_DIR_LEFT);
         s_ndots = col;
         lv_obj_add_event_cb(s_tv, tile_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+#if MUSE_GLASS
+        lv_obj_add_event_cb(s_tv, tile_scroll_cb, LV_EVENT_SCROLL_BEGIN, NULL);
+        lv_obj_add_event_cb(s_tv, tile_scroll_cb, LV_EVENT_SCROLL, NULL);
+#endif
         face = s_face;
         if (left_pages) {
             lv_obj_update_layout(s_tv);
@@ -2800,6 +2870,11 @@ static void build_screen(void)
         return;
     }
     /* Fixed height: a longer caption ends in dots rather than growing into the ring. */
+#if AMOLED_FACE
+    /* Keep the two status rows and the meter in their original footprint. */
+    static lv_font_t status_copy;
+    lv_obj_set_style_text_font(s_caption_lbl, reply_font(&lv_font_montserrat_14, &status_copy), 0);
+#endif
     lv_obj_set_size(s_caption_lbl, CAPTION_W, cap_h);
     lv_obj_set_style_text_line_space(s_caption_lbl, CAPTION_LINE_SPACE, 0);
     lv_label_set_long_mode(s_caption_lbl, LV_LABEL_LONG_MODE_DOTS);
@@ -4507,7 +4582,7 @@ static void update_status(muse_mode_t mode, float now)
         } else if (s_small) {
             set_caption_font(shown);
         }
-        if (lbl == s_caption_lbl ? !s_small : !s_answers[answer].own_font) {
+        if (lbl == s_caption_lbl ? !s_small && !AMOLED_FACE : !s_answers[answer].own_font) {
             lv_obj_set_style_text_font(lbl, caption_font_for(shown), 0);
         }
 #endif
@@ -4924,6 +4999,7 @@ static void frame_tick_body(void)
         return;   /* the image covers the face */
     }
 #if MUSE_GLASS
+    if (atomic_load(&s_swipe_paused)) return;
     s_glass_visible = true;
 #endif
     if (s_tv && lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(s_face)) {
@@ -5235,6 +5311,7 @@ void muse_ui_glass_status(void)
     printf(",\"movie\":%u,\"gaps100\":%u,\"free_kib\":%u", atomic_load(&s_movie_frames),
            atomic_load(&s_movie_stalls), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 #endif
+    printf(",\"swipes\":%u,\"paused\":%u", atomic_load(&s_swipe_count), (unsigned)atomic_load(&s_swipe_paused));
     muse_edge_status();
     printf("}\n");
 #else
@@ -5402,6 +5479,7 @@ static void frame_tick(lv_timer_t *timer)
 {
 #if MUSE_GLASS
     s_glass_visible = false;
+    swipe_pause(s_volume_swiping || (s_tv && lv_obj_is_scrolling(s_tv)));
 #endif
     (void)timer;
 #if CONFIG_MUSE_SCREEN_ROTATION
@@ -5496,7 +5574,7 @@ esp_err_t muse_ui_start(void)
     muse_board->display_lock(-1);
     /* Until someone picks a Text size, replies keep the size they had before
      * there was one: Montserrat 14 on a small screen's full-screen page,
-     * unscii-16 (doubled from 400 px) on a bigger screen's. Brazilian
+     * Montserrat 32 on enhanced AMOLED, otherwise unscii-16 on large screens. Brazilian
      * Portuguese has accented letters on most pages, which unscii lacks, so
      * there a bigger screen starts at Large, Montserrat 28 with the letters. */
 #if CONFIG_MUSE_BOARD_WXM_WG1200

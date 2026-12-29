@@ -170,6 +170,11 @@ static void new_reply_cb(lv_event_t *event)
 
 void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_for)
 {
+#if CONFIG_MUSE_ENHANCED_UI
+    const lv_font_t *title_font = &lv_font_montserrat_20;
+#else
+    const lv_font_t *title_font = &lv_font_unscii_16;
+#endif
     s_font_for = font_for;
     s_tile = lv_tileview_add_tile(tileview, 0, 0, LV_DIR_RIGHT);
     muse_theme_set_style_bg_color(s_tile, lv_color_black(), 0);
@@ -178,7 +183,7 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
 
     lv_obj_t *title = lv_label_create(s_tile);
     lv_label_set_text(title, muse_lang_menu("LATEST REPLY"));
-    lv_obj_set_style_text_font(title, muse_lang_label_font(lv_label_get_text(title), &lv_font_unscii_16), 0);
+    lv_obj_set_style_text_font(title, muse_lang_label_font(lv_label_get_text(title), title_font), 0);
     muse_theme_set_style_text_color(title, lv_color_hex(0x8b84a8), 0);
     /* The 368 x 448 screen can use the upper corners. Leave a separate
      * row for New reply above the page dots, clear of the scroll area. */
@@ -223,7 +228,7 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
     lv_obj_set_style_shadow_width(s_new, 0, 0);
     lv_obj_t *new_label = lv_label_create(s_new);
     lv_label_set_text(new_label, muse_lang_menu("New reply"));
-    lv_obj_set_style_text_font(new_label, muse_lang_label_font(lv_label_get_text(new_label), &lv_font_unscii_16), 0);
+    lv_obj_set_style_text_font(new_label, muse_lang_label_font(lv_label_get_text(new_label), title_font), 0);
     lv_obj_align(new_label, LV_ALIGN_CENTER, -16, 0);
     lv_obj_t *arrow = lv_label_create(s_new);
     lv_label_set_text(arrow, LV_SYMBOL_DOWN);

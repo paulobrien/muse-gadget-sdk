@@ -19,6 +19,8 @@ bool muse_avatar_motion_yield(bool yield);
 /* UI asks for a clip each visible home frame. Missing rigs keep the personal
  * frame; pet/speech feedback is applied to it by the UI, never another avatar. */
 void muse_avatar_motion_wake(void);
+/* Suspend decoding without discarding the current clip on a short drag. */
+void muse_avatar_motion_swiping(bool active);
 void muse_avatar_motion_tick(const muse_pose_t *pose);
 const muse_avatar_image_t *muse_avatar_motion_acquire(void);
 void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32]);

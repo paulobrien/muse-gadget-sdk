@@ -16,6 +16,7 @@ menu "Muse"
 
     config MUSE_ENHANCED_UI
         bool "Enhanced touch controls, avatar rendering and Wi-Fi setup"
+        select LV_FONT_MONTSERRAT_32
         depends on MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_175C
         default y if MUSE_BOARD_WAVESHARE_S3_18
         help

@@ -57,6 +57,7 @@ static unsigned s_epoch=1;
 static frame_t *s_frame;
 static atomic_uint s_yields;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
+static atomic_bool s_swiping;
 static atomic_int s_want=-1;
 static atomic_int s_finished=-1;
 static atomic_uint s_preview;
@@ -146,6 +147,8 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
     portEXIT_CRITICAL(&s_guard);
     if(old)release_frame(&old->view);
 }
+void muse_avatar_motion_swiping(bool active) { atomic_store(&s_swiping, active); }
+
 void muse_avatar_motion_enable(bool enabled) { atomic_store(&s_enabled,enabled); if(!enabled) {atomic_store(&s_want,-1);publish(NULL);} else {atomic_store(&s_failed,false);atomic_store(&s_retry_after,0);} }
 static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p,bool *low_memory) {
 #if defined(MUSE_AVATAR_BUILTIN_PACK)
@@ -347,7 +350,7 @@ static void run(void *arg) {
         int64_t now=esp_timer_get_time();
         muse_mode_t mode=muse_state_mode(NULL);
         unsigned fps=voice_rate(mode);
-        bool paused=muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
+        bool paused=atomic_load(&s_swiping) || muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
                     (voice_phase(mode) && !fps) || mode==MUSE_MODE_OFF || atomic_load(&s_installing);
         if(paused) {
             if(!paused_since)paused_since=now;
