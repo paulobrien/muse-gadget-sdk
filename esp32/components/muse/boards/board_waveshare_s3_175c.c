@@ -63,9 +63,10 @@ static const char *TAG = "board";
  * the current avatar pack when the panel shadow and wake engine coexist. */
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_UI_THEME && CONFIG_MUSE_OUTFIT_COLORS && \
     CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION && CONFIG_MUSE_MOTION_GESTURES
-/* Reinvest 29,824 of the 40,500 bytes saved by the slimmer panel cache.
- * A 320-square canvas now takes five LVGL bands instead of seven. */
-#define DRAW_BUF_LINES 48
+/* Three even-aligned bands cover the 320 px avatar, including the
+ * CO5300's two-pixel expansion. Keep DMA chunks and TE checks unchanged. */
+#define DRAW_BUF_LINES 76
+_Static_assert(466 * DRAW_BUF_LINES >= 322 * 108, "three avatar bands");
 #else
 #define DRAW_BUF_LINES 32
 #endif

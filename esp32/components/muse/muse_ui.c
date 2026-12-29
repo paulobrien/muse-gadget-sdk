@@ -189,12 +189,19 @@ static atomic_uint s_glass_mode, s_glass_frames, s_glass_us;
 static atomic_uint s_glass_setup, s_glass_pixels, s_glass_flushes, s_glass_drawn, s_glass_slow, s_glass_draw_us;
 static unsigned s_glass_pending, s_glass_last, s_glass_start;
 static bool s_glass_sent;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+#define ROUND_MOVIE 1
+static void movie_refresh(bool start, unsigned now);
+#endif
 
 /* LVGL owns both callbacks. Count refreshes that actually submitted pixels
  * for a new optical state. The last DMA transfer may still be in flight. */
 static void glass_refresh(lv_event_t *e)
 {
     unsigned now = (unsigned)esp_timer_get_time();
+#if ROUND_MOVIE
+    movie_refresh(lv_event_get_code(e) == LV_EVENT_REFR_START, now);
+#endif
     if (lv_event_get_code(e) == LV_EVENT_REFR_START) {
         s_glass_start = now;
         s_glass_sent = false;
@@ -1020,6 +1027,46 @@ static float s_avatar_reaction_start=-10.0f,s_avatar_last_happy;
 static uint32_t s_avatar_happy_seq;
 static uint32_t s_avatar_revision;
 static bool s_avatar_visible;
+
+#if ROUND_MOVIE
+/* LVGL can reopen the decoder for each band. The draw workers borrow
+ * one reference from REFR_START until all their jobs finish at REFR_READY.
+ * A new video picture published during that time belongs to the next pass. */
+static const muse_avatar_image_t *s_movie;
+static atomic_bool s_movie_drawn;
+static atomic_uint s_movie_frames, s_movie_stalls;
+static unsigned s_movie_last, s_movie_revision;
+
+static bool movie_home(void)
+{
+    return s_glass && !s_dark && s_glass_visible && s_avatar_visible &&
+           s_avatar_transform.filter == MUSE_AVATAR_FAST_SMOOTH &&
+           atomic_load(&s_glass_mode) == GLASS_HOME;
+}
+
+static void movie_refresh(bool start, unsigned now)
+{
+    if (start) {
+        atomic_store(&s_movie_drawn, false);
+        s_movie = movie_home() ? muse_avatar_motion_acquire() : NULL;
+        if (!s_movie) s_movie_last = 0;
+        else if (s_movie->revision != s_avatar_revision) {
+            /* Even a small label refresh must not update half a pose. */
+            s_avatar_revision = s_movie->revision;
+            lv_obj_invalidate(s_canvas);
+        }
+    } else if (s_movie) {
+        if (atomic_load(&s_movie_drawn) && s_movie->revision != s_movie_revision) {
+            if (s_movie_last && now - s_movie_last > 100000) atomic_fetch_add(&s_movie_stalls, 1);
+            s_movie_last = now;
+            s_movie_revision = s_movie->revision;
+            atomic_fetch_add(&s_movie_frames, 1);
+        }
+        muse_avatar_release(s_movie);
+        s_movie = NULL;
+    }
+}
+#endif
 #endif
 static uint16_t *s_cells;       /* each cell's colour as last invalidated */
 static uint16_t *s_cell_row;    /* one screen row of Muse */
@@ -1048,7 +1095,11 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
             s_strip_pixel_pose[i] = s_pixel_pose;
 #endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
+#if ROUND_MOVIE
+            s_strip_images[i] = s_movie ? s_movie : muse_avatar_motion_acquire();
+#else
             s_strip_images[i] = muse_avatar_motion_acquire();
+#endif
             if (!s_strip_images[i])
 #endif
                 s_strip_images[i] = muse_avatar_acquire();
@@ -1117,6 +1168,9 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
+#if ROUND_MOVIE
+            if (s_strip_images[i] == s_movie) atomic_store(&s_movie_drawn, true);
+#endif
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
             personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,muse_avatar_image_alpha(s_strip_images[i]),dsc->header.w,
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
@@ -1171,7 +1225,10 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
             s_strip_pixels[i] = NULL;
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
-            muse_avatar_release(s_strip_images[i]);
+#if ROUND_MOVIE
+            if (s_strip_images[i] != s_movie)
+#endif
+                muse_avatar_release(s_strip_images[i]);
             s_strip_images[i] = NULL;
 #endif
             s_strip_busy[i] = false;   /* kept for the next open */
@@ -4977,6 +5034,15 @@ static void mode_watch(lv_timer_t *timer)
     if (muse_state_mode(NULL) != s_last_mode) {
         lv_timer_ready(s_frame_timer);
     }
+#if ROUND_MOVIE
+    else if (movie_home()) {
+        /* Don't wait another 40 ms after a redraw just missed publication.
+         * Reuse the existing 15 ms tick, without accelerating the decoder. */
+        const muse_avatar_image_t *next = muse_avatar_motion_acquire();
+        if (next && next->revision != s_avatar_revision) lv_timer_ready(s_frame_timer);
+        if (next) muse_avatar_release(next);
+    }
+#endif
     mic_ring_sync();
     turn_dot_sync();   /* within a refresh of the change, like the ring */
 }
@@ -5121,6 +5187,10 @@ void muse_ui_glass_status(void)
            atomic_load(&s_glass_us), (unsigned)sizeof(muse_glass_t), atomic_load(&s_glass_setup),
            atomic_load(&s_glass_pixels), atomic_load(&s_glass_flushes), atomic_load(&s_glass_drawn),
            atomic_load(&s_glass_slow), atomic_load(&s_glass_draw_us));
+#if ROUND_MOVIE
+    printf(",\"movie\":%u,\"gaps100\":%u,\"free_kib\":%u", atomic_load(&s_movie_frames),
+           atomic_load(&s_movie_stalls), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+#endif
     muse_edge_status();
     printf("}\n");
 #else
