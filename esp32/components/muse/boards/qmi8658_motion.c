@@ -125,12 +125,20 @@ static void motion_irq(void *arg)
 
 static esp_err_t wait_cmd(bool done)
 {
-    for (int i = 0; i < 8; ++i) {
-        uint8_t status;
+    /* Allow two 21 Hz cycles. Some revisions acknowledge in STATUS1
+     * bit 0 (read to clear) instead of STATUSINT bit 7. Only inspect
+     * STATUS1 while stopped, never while waiting for a pickup. */
+    uint8_t status = 0, legacy = 0;
+    for (int i = 0; i < 56; ++i) {
         ESP_RETURN_ON_ERROR(read_regs(0x2d, &status, 1), "imu", "command status");
         if (!!(status & 0x80) == done) return ESP_OK;
-        vTaskDelay(1);
+        if (done) {
+            ESP_RETURN_ON_ERROR(read_regs(0x2f, &legacy, 1), "imu", "CmdDone");
+            if (legacy & 1) return ESP_OK;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2) + 1);
     }
+    ESP_LOGW("imu", "CTRL9 timeout done=%d status=%02x status1=%02x", done, status, legacy);
     return ESP_ERR_TIMEOUT;
 }
 
@@ -167,12 +175,20 @@ esp_err_t muse_qmi8658_arm(void)
     if (!s_verified) {
         /* Prove the route against a weak pull-down before relying on it. */
         ESP_RETURN_ON_ERROR(configure_wom(70, true), "imu", "test high");
-        vTaskDelay(1);
-        if (!gpio_get_level(MOTION_PIN)) return ESP_ERR_INVALID_RESPONSE;
+        /* Let the first sample reach INT1 before checking polarity. */
+        vTaskDelay(pdMS_TO_TICKS(55));
+        if (!gpio_get_level(MOTION_PIN)) {
+            ESP_LOGW("imu", "INT1 did not go high");
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        ESP_RETURN_ON_ERROR(configure_wom(0, false), "imu", "end test");
     }
     ESP_RETURN_ON_ERROR(configure_wom(70, false), "imu", "arm");
-    vTaskDelay(1);
-    if (gpio_get_level(MOTION_PIN)) return ESP_ERR_INVALID_RESPONSE;
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (gpio_get_level(MOTION_PIN)) {
+        ESP_LOGW("imu", "INT1 did not go low");
+        return ESP_ERR_INVALID_RESPONSE;
+    }
     s_verified = true;
     atomic_store(&s_pending, false);
     ESP_RETURN_ON_ERROR(esp_sleep_enable_gpio_wakeup(), "imu", "wake source");
