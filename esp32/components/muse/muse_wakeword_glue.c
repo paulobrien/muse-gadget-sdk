@@ -95,7 +95,6 @@ static bool s_started;
 #if MUSE_PHRASE_DEMO
 #include <stdio.h>
 #include "muse_phrase.h"
-#include "muse_call.h"
 static atomic_bool s_demo;
 static atomic_int s_command, s_result, s_examples, s_best, s_limit;
 enum { DEMO_OFF, DEMO_TAKE, DEMO_READY, DEMO_TEST, DEMO_PASS, DEMO_LIVE,
@@ -562,9 +561,9 @@ static void demo_poll(void)
     }
     if (active) {
         if (result==DEMO_HIT) {
-            if (muse_call_owner_active()) s_in_call=true;
+            if (muse_voice_in_call()) s_in_call=true;
             else if (s_in_call || now>=s_expiry) demo_end(DEMO_READY);
-        } else if (op==CANCEL || !permitted() || s_playback || s_ptt_turn || muse_call_owner_active()) {
+        } else if (op==CANCEL || !permitted() || s_playback || s_ptt_turn || muse_voice_in_call()) {
             demo_end(DEMO_BLOCKED);
         } else if (now>=s_expiry) {
             demo_end(DEMO_MISS);
@@ -572,7 +571,7 @@ static void demo_poll(void)
         return;
     }
     if (!op || op==CANCEL) return;
-    if (!usb || atomic_load(&s_mode) || muse_call_owner_active() || s_playback || s_ptt_turn ||
+    if (!usb || atomic_load(&s_mode) || muse_voice_in_call() || s_playback || s_ptt_turn ||
         s_applied_enabled || (op!=TAKE && (!s_ph || s_ph->count!=PH_N)) ||
         (op==ARM && !s_passed) || (op==TAKE && s_ph && s_ph->count==PH_N)) {
         atomic_store(&s_result,DEMO_BLOCKED);
