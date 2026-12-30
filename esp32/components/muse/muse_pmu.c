@@ -276,7 +276,7 @@ unsigned muse_pmu_poll_key(void)
     return ev;
 }
 
-esp_err_t muse_pmu_read_power(muse_power_t *out)
+static esp_err_t read_power_state(muse_power_t *out, uint8_t *state)
 {
     uint8_t s1, s2, pct, hi, lo;
     if (!s_dev) {
@@ -284,6 +284,7 @@ esp_err_t muse_pmu_read_power(muse_power_t *out)
     }
     ESP_RETURN_ON_ERROR(rd(REG_STATUS1, &s1), TAG, "status1");
     ESP_RETURN_ON_ERROR(rd(REG_STATUS2, &s2), TAG, "status2");
+    if (state) *state = s2 & 7;
     bool battery = s1 & (1u << 3);
     out->usb = s1 & (1u << 5);
     out->charging = battery && ((s2 >> 5) & 0x3) == 0x1;
@@ -299,6 +300,29 @@ esp_err_t muse_pmu_read_power(muse_power_t *out)
     if (battery && rd(REG_VBAT_H, &hi) == ESP_OK && rd(REG_VBAT_L, &lo) == ESP_OK) {
         out->battery_mv = (hi & 0x1F) << 8 | lo;
     }
+    return ESP_OK;
+}
+
+esp_err_t muse_pmu_read_power(muse_power_t *out)
+{
+    return read_power_state(out, NULL);
+}
+
+/* Read-only, requested over USB. Reserved voltage codes stay unknown. */
+esp_err_t muse_pmu_diagnostics(muse_pmu_diag_t *out)
+{
+    static const uint16_t target_mv[8] = {0, 4000, 4100, 4200, 4350, 4400, 0, 0};
+    uint8_t target, dc, lo, hi;
+    *out = (muse_pmu_diag_t){0};
+    ESP_RETURN_ON_ERROR(read_power_state(&out->power, &out->state), TAG, "power");
+    ESP_RETURN_ON_ERROR(rd(0x64, &target), TAG, "target");
+    ESP_RETURN_ON_ERROR(rd(REG_DCDC_ONOFF, &dc), TAG, "dcdc");
+    ESP_RETURN_ON_ERROR(rd(REG_LDO_ONOFF0, &lo), TAG, "ldo0");
+    ESP_RETURN_ON_ERROR(rd(REG_LDO_ONOFF1, &hi), TAG, "ldo1");
+    out->target_code = target & 7;
+    out->target_mv = target_mv[out->target_code];
+    out->dc = dc & 31;
+    out->ldo = lo | ((hi & 1) << 8);
     return ESP_OK;
 }
 

@@ -3125,6 +3125,100 @@ static void tick_about(void)
 
 /* ---------- Battery ---------- */
 
+#if MUSE_POWER_HISTORY
+/* A UI-owned snapshot. Never hold the meter lock in an LVGL draw callback. */
+static bh_curve_t *s_curve;
+static uint32_t s_curve_version;
+static lv_obj_t *s_phase, *s_span, *s_plots[2], *s_ranges[2];
+static int s_lo[2], s_hi[2];
+
+static void draw_curve(lv_event_t *e)
+{
+    if (!s_curve || !s_curve->count) return;
+    lv_obj_t *obj = lv_event_get_target(e);
+    unsigned v = obj == s_plots[1];
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t box;
+    lv_obj_get_coords(obj, &box);
+    int w = box.x2 - box.x1 - 24, h = box.y2 - box.y1 - 20;
+    if (w < 1 || h < 1) return;
+    const bh_point_t *p = s_curve->points;
+    uint32_t span = p[s_curve->count-1].sec - p[0].sec;
+    if (!span) span = 1;
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = lv_color_hex(0x627286);
+    line.opa = LV_OPA_40;
+    line.width = 1;
+    for (int j = 0; j < 3; j++) {
+        line.p1 = (lv_point_precise_t){box.x1+12, box.y1+10+j*h/2};
+        line.p2 = (lv_point_precise_t){box.x1+12+w, line.p1.y};
+        lv_draw_line(layer, &line);
+    }
+    line.width = 3;
+    line.opa = LV_OPA_COVER;
+    line.round_start = line.round_end = 1;
+    bool connected = false;
+    int last_x = -1;
+    for (unsigned i = 0; i < s_curve->count; i++) {
+        int value = v ? p[i].mv : p[i].pct;
+        if (value < (int)v) {
+            connected = false;
+            continue;
+        }
+        if (p[i].flags & BH_BREAK) connected = false;
+        int x = box.x1 + 12 + (uint64_t)(p[i].sec - p[0].sec) * w / span;
+        if (connected && x < last_x + 3 && i+1 < s_curve->count &&
+            p[i].flags == p[i+1].flags && !(p[i].flags ^ p[i-1].flags)) continue;
+        int y = box.y1 + 10 + (s_hi[v] - value) * h / (s_hi[v] - s_lo[v]);
+        line.color = lv_color_hex(p[i].flags & BH_USB ? 0x59e4bb : 0x8abaff);
+        line.p1 = connected ? line.p2 : (lv_point_precise_t){x-1, y};
+        line.p2 = (lv_point_precise_t){x, y};
+        lv_draw_line(layer, &line);
+        last_x = x;
+        connected = true;
+    }
+}
+
+static void tick_curve(const muse_power_t *power)
+{
+    set_text(s_phase, !power->usb ? "On battery" : power->charge_done ? "Full" :
+             power->charging ? "Charging" : "USB idle");
+    if (!s_curve) {
+        s_curve = heap_caps_calloc(1, sizeof(*s_curve), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_curve) return;
+    }
+    bool storage = false;
+    if (!muse_battery_history(s_curve, &s_curve_version, &storage)) return;
+    const bh_point_t *p = s_curve->points;
+    unsigned n = s_curve->count;
+    char buf[96];
+    unsigned span = n ? (p[n-1].sec - p[0].sec) / 60 : 0;
+    snprintf(buf, sizeof(buf), "History  %u h %02u min%s", span / 60, span % 60,
+             storage ? "" : "  (RAM only)");
+    set_text(s_span, n < 2 ? "Waiting for the next sample" : buf);
+    for (int v = 0; v < 2; ++v) {
+        int lo = 10000, hi = -1;
+        for (unsigned i = 0; i < n; i++) {
+            int x = v ? p[i].mv : p[i].pct;
+            if (x < v) continue;
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+        }
+        if (hi < 0) {
+            set_text(s_ranges[v], v ? "No voltage" : "No gauge");
+        } else {
+            snprintf(buf, sizeof(buf), v ? "Voltage  %d - %d mV" : "Level  %d - %d%%", lo, hi);
+            set_text(s_ranges[v], buf);
+            int pad = v ? 15 : 1;
+            s_lo[v] = lo - pad;
+            s_hi[v] = hi + pad;
+        }
+        lv_obj_invalidate(s_plots[v]);
+    }
+}
+#endif
+
 static void on_battery_reset(lv_event_t *e)
 {
     (void)e;
@@ -3139,6 +3233,18 @@ static void build_battery_page(lv_obj_t *tile)
     s_batt_shown_us = 0;
     s_batt_status = note(list, "");
     s_batt_level = info_row(list, "Battery");
+#if MUSE_POWER_HISTORY
+    s_phase = info_row(list, "Supply");
+    s_curve_version = 0;
+    s_span = note(list, "Battery history");
+    for (int i = 0; i < 2; i++) {
+        s_ranges[i] = note(list, "");
+        s_plots[i] = card(list, false);
+        lv_obj_set_height(s_plots[i], 78);
+        lv_obj_add_event_cb(s_plots[i], draw_curve, LV_EVENT_DRAW_MAIN, NULL);
+    }
+    note(list, "Blue on battery, green on USB. Samples every 5 min. Start over clears history.");
+#endif
     s_batt_drain = info_row(list, "Used");
     s_batt_full = info_row(list, "A full charge");
     s_batt_off = info_row(list, "Screen off");
@@ -3194,6 +3300,9 @@ static void tick_battery(void)
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
     }
     set_text(s_batt_level, buf);
+#if MUSE_POWER_HISTORY
+    tick_curve(&p);
+#endif
 
     int used = b.pct_start - b.pct_now, rate10, full_h;
     if (!b.started) {

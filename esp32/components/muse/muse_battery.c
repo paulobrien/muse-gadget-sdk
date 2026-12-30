@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "sdkconfig.h"
 #include "muse_battery.h"
 
 #include <stdarg.h>
@@ -29,7 +30,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
-#include "sdkconfig.h"
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
 #endif
@@ -393,6 +393,25 @@ static uint32_t checksum(const char *p, size_t n)
     return h;
 }
 
+#if MUSE_POWER_HISTORY
+#define HISTORY_KEY "curve1"
+static bh_log_t *s_history;
+
+bool muse_battery_history(bh_curve_t *out, uint32_t *revision, bool *storage_ok)
+{
+    if (!s_history) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool changed = *revision != s_history->revision;
+    if (changed) {
+        *out = s_history->curve;
+        *revision = s_history->revision;
+    }
+    *storage_ok = s_nvs && !s_history->failed;
+    xSemaphoreGive(s_lock);
+    return changed;
+}
+#endif
+
 void muse_battery_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
@@ -415,6 +434,17 @@ void muse_battery_init(void)
             nvs_commit(s_nvs);
         }
     }
+#if MUSE_POWER_HISTORY
+    s_history = heap_caps_calloc(1, sizeof(*s_history), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_history) {
+        size_t len = sizeof(s_history->curve);
+        if (!s_nvs || nvs_get_blob(s_nvs, HISTORY_KEY, &s_history->curve, &len) != ESP_OK ||
+            !bh_valid(&s_history->curve, len)) {
+            s_history->curve.count = 0;
+        }
+        s_history->revision = 1;
+    }
+#endif
     size_t n = SAVED_MAX;
     if (s_saved.magic == SAVED_MAGIC && s_saved.len < SAVED_MAX && s_saved.sum == checksum(s_saved.json, s_saved.len)) {
         s_prev = alloc(s_saved.len + 1);
@@ -528,6 +558,16 @@ static void muse_battery_note_power_locked(const muse_power_t *p, bool on_batter
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_power = *p;
+#if MUSE_POWER_HISTORY
+    /* Use physical USB even during a synthetic standby benchmark. */
+    if (s_history && bh_sample(s_history, esp_timer_get_time() / 1000000, p->battery_mv,
+                               p->battery_pct, p->usb, p->charging, p->charge_done) && s_nvs) {
+        const bh_curve_t *c = &s_history->curve;
+        size_t len = sizeof(c->count) + c->count * sizeof(c->points[0]);
+        s_history->failed = nvs_set_blob(s_nvs, HISTORY_KEY, c, len) != ESP_OK ||
+                            nvs_commit(s_nvs) != ESP_OK;
+    }
+#endif
     if (p->usb && !s_seen_usb) {
         s_seen_usb = true;
         if (s_boots) {
@@ -572,6 +612,14 @@ void muse_battery_note_state(bool screen_off, bool resting)
 void muse_battery_reset(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
+#if MUSE_POWER_HISTORY
+    if (s_history) {
+        uint32_t next = s_history->revision + 1;
+        memset(s_history, 0, sizeof(*s_history));
+        s_history->revision = next;
+        if (s_nvs) nvs_erase_key(s_nvs, HISTORY_KEY);
+    }
+#endif
     free(s_prev);
     s_prev = NULL;
     s_saved.magic = 0;

@@ -70,6 +70,9 @@ class MusePmu(unittest.TestCase):
     def test_init_sets_10s_hold_off_and_leaves_key_shutdowns(self):
         self.run_case(0)
 
+    def test_read_only_diagnostics(self):
+        self.run_case(7)
+
     def test_key_shutdown_changes_only_its_bit(self):
         self.run_case(1)
 

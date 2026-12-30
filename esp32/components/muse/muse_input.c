@@ -58,6 +58,9 @@
 
 #include "muse_audio.h"
 #include "muse_battery.h"
+#if MUSE_POWER_HISTORY
+#include "muse_pmu.h"
+#endif
 #include "muse_ble.h"
 #include "muse_board.h"
 #include "muse_charged.h"
@@ -2587,6 +2590,55 @@ static void x25519_selftest_task(void *arg)
     vTaskDelete(NULL);
 }
 
+#if MUSE_POWER_HISTORY
+static void print_power_live(void)
+{
+    static const char *const phases[] = {"trickle", "precharge", "constant_current", "constant_voltage",
+                                         "done", "idle", "reserved", "reserved"};
+    static const char *const rails[] = {"DCDC1", "DCDC2", "DCDC3", "DCDC4", "DCDC5",
+                                        "ALDO1", "ALDO2", "ALDO3", "ALDO4", "BLDO1", "BLDO2",
+                                        "CPUSLDO", "DLDO1", "DLDO2"};
+    muse_pmu_diag_t d;
+    if (muse_pmu_diagnostics(&d) != ESP_OK) {
+        printf("@power.live {\"error\":\"PMU unavailable\"}\n");
+        return;
+    }
+    char names[160] = "";
+    unsigned mask = d.dc | (d.ldo << 5);
+    size_t n = 0;
+    for (unsigned i = 0; i < sizeof(rails)/sizeof(rails[0]); i++) {
+        if (mask & (1u << i))
+            n += snprintf(names + n, sizeof(names) - n, "%s\"%s\"", n ? "," : "", rails[i]);
+    }
+    printf("@power.live {\"battery_pct\":%d,\"battery_mv\":%d,\"usb\":%s,\"charging\":%s,"
+           "\"charge_done\":%s,\"phase\":\"%s\",\"target_mv\":%u,\"target_code\":%u,"
+           "\"dcdc_mask\":%u,\"ldo_mask\":%u,\"rails\":[%s]}\n",
+           d.power.battery_pct, d.power.battery_mv, d.power.usb ? "true" : "false",
+           d.power.charging ? "true" : "false", d.power.charge_done ? "true" : "false",
+           phases[d.state], d.target_mv, d.target_code, d.dc, d.ldo, names);
+}
+
+static void print_power_history(void)
+{
+    bh_curve_t *curve = heap_caps_malloc(sizeof(*curve), MUSE_BIG_CAPS);
+    uint32_t revision = 0;
+    bool storage = false;
+    if (!curve || !muse_battery_history(curve, &revision, &storage)) {
+        printf("@power.history {\"error\":\"History unavailable\"}\n");
+    } else {
+        /* A snapshot keeps the serial writes outside the battery mutex. */
+        printf("@power.history {\"count\":%u,\"storage_ok\":%s}\n", (unsigned)curve->count,
+               storage ? "true" : "false");
+        for (unsigned i = 0; i < curve->count; ++i) {
+            const bh_point_t *p = &curve->points[i];
+            printf("@power.point [%u,%u,%u,%d,%u]\n", i, (unsigned)p->sec, p->mv, p->pct, p->flags);
+        }
+        printf("@power.end %u\n", (unsigned)curve->count);
+    }
+    free(curve);
+}
+#endif
+
 static bool console_command(char *line, bool whole)
 {
 #if CONFIG_MUSE_HATCH
@@ -3260,6 +3312,14 @@ static bool console_command(char *line, bool whole)
 #endif
     if (!strcmp(line, "motion")) {
         muse_motion_status();
+        return true;
+    }
+#endif
+#if MUSE_POWER_HISTORY
+    if (!strcmp(line, "power.live") || !strcmp(line, "power.history")) {
+        if (!strcmp(line, "power.live")) print_power_live();
+        else print_power_history();
+        fflush(stdout);
         return true;
     }
 #endif

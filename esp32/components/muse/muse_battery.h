@@ -23,6 +23,12 @@
 #include "muse_battery_policy.h"
 #include "muse_state.h"
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#define MUSE_POWER_HISTORY 1
+#include "muse_battery_history.h"
+bool muse_battery_history(bh_curve_t *out, uint32_t *revision, bool *storage_ok);
+#endif
+
 /*
  * Battery meter, for power work. None of the boards can measure current, so a
  * measurement pairs the fuel gauge (1% steps) with what the chip did: how long

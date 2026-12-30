@@ -61,6 +61,13 @@ bool muse_pmu_key_due(unsigned *tick, unsigned every);
 
 esp_err_t muse_pmu_read_power(muse_power_t *out);
 
+typedef struct {
+    muse_power_t power;
+    uint8_t state, dc, target_code;
+    uint16_t ldo, target_mv;
+} muse_pmu_diag_t;
+esp_err_t muse_pmu_diagnostics(muse_pmu_diag_t *out);
+
 /* Charge dark: attaches the PMU on bus if muse_pmu_init() hasn't (it
  * then reuses it), logs what turned the board on and off the first time, and
  * reads USB, the battery and whether USB or the PWR key turned it on. For a

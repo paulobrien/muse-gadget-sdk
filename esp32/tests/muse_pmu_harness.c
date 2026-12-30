@@ -251,6 +251,36 @@ static void no_pmu(void)
     assert(s_reads == 0 && total_writes() == 0);
 }
 
+static void diagnostics(void)
+{
+    muse_pmu_diag_t d;
+    assert(muse_pmu_diagnostics(&d) == ESP_ERR_INVALID_STATE);
+    assert(muse_pmu_init(&s_bus, true) == ESP_OK);
+    int writes = total_writes();
+    s_regs[0] = 0x28;
+    s_regs[1] = 4;
+    s_regs[0xa4] = 95;
+    s_regs[0x34] = 0xf0;
+    s_regs[0x35] = 0x68;
+    s_regs[0x80] = 0xe1;
+    s_regs[0x90] = 0x81;
+    s_regs[0x91] = 0xff;
+    int target[] = {0, 4000, 4100, 4200, 4350, 4400, 0, 0};
+    for (int i = 0; i < 8; ++i) {
+        s_regs[0x64] = 0xf8 | i;
+        assert(muse_pmu_diagnostics(&d) == ESP_OK);
+        assert(d.power.battery_mv == 4200 && d.power.battery_pct == 95);
+        assert(d.state == 4 && d.power.charge_done && !d.power.charging);
+        assert(d.target_mv == target[i] && d.target_code == i);
+        assert(d.dc == 1 && d.ldo == 0x181);
+    }
+    s_regs[1] = 0x23;
+    assert(muse_pmu_diagnostics(&d) == ESP_OK && d.power.charging && !d.power.charge_done);
+    s_fail_read = 0x64;
+    assert(muse_pmu_diagnostics(&d) != ESP_OK);
+    assert(total_writes() == writes);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -262,6 +292,7 @@ int main(int argc, char **argv)
     case 4: sixteen_second_shutdown_follows_the_hold(); break;
     case 5: sixteen_second_errors(); break;
     case 6: latched_press_seen_up_at_the_read_before(); break;
+    case 7: diagnostics(); break;
     default: return 2;
     }
     return 0;
