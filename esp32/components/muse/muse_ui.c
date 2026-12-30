@@ -189,7 +189,6 @@ static atomic_uint s_glass_mode, s_glass_frames, s_glass_us;
 static atomic_uint s_glass_setup, s_glass_pixels, s_glass_flushes, s_glass_drawn, s_glass_slow, s_glass_draw_us;
 static unsigned s_glass_pending, s_glass_last, s_glass_start;
 static bool s_glass_sent;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
 #include "boards/muse_slide_rows.h"
 static slide_rows_t s_rows[SLIDE_GROUPS];
 static atomic_uint s_reused, s_reuse_us;
@@ -211,12 +210,11 @@ static void slide_cache_drop(void)
     }
     s_rows_on = false;
 }
-static atomic_uint s_slide_lines = 76, s_slide_render, s_slide_blit, s_slide_passes;
+static atomic_uint s_slide_lines = SLIDE_H, s_slide_render, s_slide_blit, s_slide_passes;
 static unsigned s_slide_start, s_slide_capacity;
 static lv_draw_buf_t *s_slide_buf;
-#endif
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
-#define ROUND_MOVIE 1
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+#define GLASS_MOVIE 1
 static void movie_refresh(bool start, unsigned now);
 #endif
 
@@ -225,7 +223,7 @@ static void movie_refresh(bool start, unsigned now);
 static void glass_refresh(lv_event_t *e)
 {
     unsigned now = (unsigned)esp_timer_get_time();
-#if ROUND_MOVIE
+#if GLASS_MOVIE
     movie_refresh(lv_event_get_code(e) == LV_EVENT_REFR_START, now);
 #endif
     if (lv_event_get_code(e) == LV_EVENT_REFR_START) {
@@ -312,14 +310,11 @@ static void glass_tick(bool timed);
 
 /* LVGL can end the drag before it starts the snap animation. Recheck
  * ownership at frame time, including cancelled drags back to this tile. */
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
 static unsigned s_saved_tiles;
-#endif
 static void swipe_pause(bool paused)
 {
     if (atomic_load(&s_swipe_paused) == paused) return;
     atomic_store(&s_swipe_paused, paused);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
     if (!paused) {
         muse_edge_slide(false);
         slide_cache_drop();
@@ -328,7 +323,6 @@ static void swipe_pause(bool paused)
             s_saved_tiles = 0;
         }
     }
-#endif
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_swiping(paused);
 #endif
@@ -344,7 +338,6 @@ static void tile_scroll_cb(lv_event_t *e)
     if (lv_event_get_target(e) == s_tv &&
         (lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN || lv_obj_is_scrolling(s_tv))) {
         swipe_pause(true);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
         /* Only the tileview owns this path. A child list or the volume
          * slider keeps its native motion. Direct drags have no animation. */
         lv_anim_t *snap = lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN ? lv_event_get_scroll_anim(e) : NULL;
@@ -359,19 +352,18 @@ static void tile_scroll_cb(lv_event_t *e)
             }
             muse_edge_slide(true);
         }
-#endif
     }
 }
 #endif
 
-#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#if MUSE_GLASS
 /* LVGL 9.6 derives its strip height from the active buffer at the start
  * of each invalidated area. Cap its usable space only during a horizontal
  * refresh. The other buffer is at least as large, even after a swap. */
 static void slide_render(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_RENDER_START) {
-        if (!s_saved_tiles || s_slide_buf) return;
+        if (!s_saved_tiles || s_slide_buf || s_w != SLIDE_W || s_h != SLIDE_SCREEN_H) return;
         lv_display_t *disp = lv_event_get_target(e);
         if (lv_display_get_render_mode(disp) != LV_DISPLAY_RENDER_MODE_PARTIAL) return;
         lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
@@ -387,7 +379,7 @@ static void slide_render(lv_event_t *e)
         if (s_rows_on) slide_block_overlays();
         s_slide_buf = buf;
         s_slide_capacity = buf->data_size;
-        unsigned cap = 466 * 2 * atomic_load(&s_slide_lines);
+        unsigned cap = SLIDE_W * 2 * atomic_load(&s_slide_lines);
         if (cap < buf->data_size) buf->data_size = cap;
     } else if (s_slide_buf) {
         s_slide_buf->data_size = s_slide_capacity;
@@ -401,8 +393,8 @@ static void slide_render(lv_event_t *e)
 
 void muse_ui_slide_lines(unsigned lines)
 {
-#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-    if (lines >= 16 && lines <= 76 && !(lines & 1)) atomic_store(&s_slide_lines, lines);
+#if MUSE_GLASS
+    if (lines >= 16 && lines <= SLIDE_H && !(lines & 1)) atomic_store(&s_slide_lines, lines);
 #else
     (void)lines;
 #endif
@@ -1165,7 +1157,7 @@ static uint32_t s_avatar_happy_seq;
 static uint32_t s_avatar_revision;
 static bool s_avatar_visible;
 
-#if ROUND_MOVIE
+#if GLASS_MOVIE
 /* LVGL can reopen the decoder for each band. The draw workers borrow
  * one reference from REFR_START until all their jobs finish at REFR_READY.
  * A new video picture published during that time belongs to the next pass. */
@@ -1232,7 +1224,7 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
             s_strip_pixel_pose[i] = s_pixel_pose;
 #endif
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
-#if ROUND_MOVIE
+#if GLASS_MOVIE
             s_strip_images[i] = s_movie ? s_movie : muse_avatar_motion_acquire();
 #else
             s_strip_images[i] = muse_avatar_motion_acquire();
@@ -1305,7 +1297,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
-#if ROUND_MOVIE
+#if GLASS_MOVIE
             if (s_strip_images[i] == s_movie) atomic_store(&s_movie_drawn, true);
             unsigned started = atomic_load(&s_swipe_paused) ? (unsigned)esp_timer_get_time() : 0;
 #endif
@@ -1318,7 +1310,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
 #endif
-#if ROUND_MOVIE
+#if GLASS_MOVIE
             if (started) atomic_fetch_add(&s_slide_blit, (unsigned)esp_timer_get_time() - started);
 #endif
             break;
@@ -1366,7 +1358,7 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
             s_strip_pixels[i] = NULL;
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
-#if ROUND_MOVIE
+#if GLASS_MOVIE
             if (s_strip_images[i] != s_movie)
 #endif
                 muse_avatar_release(s_strip_images[i]);
@@ -2648,7 +2640,7 @@ static lv_obj_t *s_listen_icon;   /* status line: "Hey Muse" listening is on */
 static int s_shown_listen = -1;   /* 0 hidden, 1 on but paused, 2 listening */
 #endif
 
-#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#if MUSE_GLASS
 /* A stationary sibling must never become part of the moving page.
  * Exclude entire strips touched by overlays, including their margins. */
 static void slide_block_overlays(void)
@@ -2681,8 +2673,8 @@ static void slide_paint(lv_event_t *e)
         layer->color_format != LV_COLOR_FORMAT_RGB565_SWAPPED) return;
     const lv_area_t a = layer->buf_area, c = layer->_clip_area;
     int h = a.y2 - a.y1 + 1;
-    if (a.x1 || a.x2 != SLIDE_W-1 || a.y1 < 0 || a.y2 >= SLIDE_W || a.y1 % SLIDE_H ||
-        h != LV_MIN(SLIDE_H, SLIDE_W-a.y1) || layer->draw_buf->header.stride != SLIDE_W*2 ||
+    if (a.x1 || a.x2 != SLIDE_W-1 || a.y1 < 0 || a.y2 >= SLIDE_SCREEN_H || a.y1 % SLIDE_H ||
+        h != LV_MIN(SLIDE_H, SLIDE_SCREEN_H-a.y1) || layer->draw_buf->header.stride != SLIDE_W*2 ||
         c.x1 || c.x2 != a.x2 || c.y1 != a.y1 || c.y2 != a.y2) return;
     unsigned k = a.y1 / SLIDE_H;
     slide_rows_t *r = &s_rows[k];
@@ -2766,7 +2758,7 @@ static void build_screen(void)
         /* Match the avatar's black canvas; the tile's theme background otherwise
          * shows as a different-coloured square around the character. */
         muse_theme_set_style_bg_color(s_face, lv_color_black(), 0);
-#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#if MUSE_GLASS
         /* Both pages share the opaque black tileview. During a drag its
          * background already spans the full strip across the page seam. */
         lv_obj_set_style_bg_opa(s_face, LV_OPA_TRANSP, 0);
@@ -2780,10 +2772,8 @@ static void build_screen(void)
 #if MUSE_GLASS
         lv_obj_add_event_cb(s_tv, tile_scroll_cb, LV_EVENT_SCROLL_BEGIN, NULL);
         lv_obj_add_event_cb(s_tv, tile_scroll_cb, LV_EVENT_SCROLL, NULL);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
         lv_obj_add_event_cb(s_tv, slide_paint, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
         lv_display_add_event_cb(lv_obj_get_display(s_tv), slide_submitted, LV_EVENT_FLUSH_FINISH, NULL);
-#endif
 #endif
         face = s_face;
         if (left_pages) {
@@ -5337,7 +5327,7 @@ static void mode_watch(lv_timer_t *timer)
     if (muse_state_mode(NULL) != s_last_mode) {
         lv_timer_ready(s_frame_timer);
     }
-#if ROUND_MOVIE
+#if GLASS_MOVIE
     else if (movie_home()) {
         /* Don't wait another 40 ms after a redraw just missed publication.
          * Reuse the existing 15 ms tick, without accelerating the decoder. */
@@ -5490,17 +5480,15 @@ void muse_ui_glass_status(void)
            atomic_load(&s_glass_us), (unsigned)sizeof(muse_glass_t), atomic_load(&s_glass_setup),
            atomic_load(&s_glass_pixels), atomic_load(&s_glass_flushes), atomic_load(&s_glass_drawn),
            atomic_load(&s_glass_slow), atomic_load(&s_glass_draw_us));
-#if ROUND_MOVIE
+#if GLASS_MOVIE
     printf(",\"movie\":%u,\"gaps100\":%u,\"free_kib\":%u", atomic_load(&s_movie_frames),
            atomic_load(&s_movie_stalls), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 #endif
     printf(",\"swipes\":%u,\"paused\":%u", atomic_load(&s_swipe_count), (unsigned)atomic_load(&s_swipe_paused));
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
     printf(",\"lines\":%u,\"passes\":%u,\"render_us\":%u,\"blit_us\":%u",
            atomic_load(&s_slide_lines), atomic_load(&s_slide_passes),
            atomic_load(&s_slide_render), atomic_load(&s_slide_blit));
     printf(",\"reuse_px\":%u,\"reuse_us\":%u", atomic_load(&s_reused), atomic_load(&s_reuse_us));
-#endif
     muse_edge_status();
     printf("}\n");
 #else
@@ -5796,10 +5784,8 @@ esp_err_t muse_ui_start(void)
         muse_edge_init(s_w, s_h, muse_board->round ? s_w / 2 : muse_board->corner_px);
         lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_START, NULL);
         lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_READY, NULL);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
         lv_display_add_event_cb(disp, slide_render, LV_EVENT_RENDER_START, NULL);
         lv_display_add_event_cb(disp, slide_render, LV_EVENT_RENDER_READY, NULL);
-#endif
         lv_timer_create(glass_timer, 31, NULL);
     }
 #endif

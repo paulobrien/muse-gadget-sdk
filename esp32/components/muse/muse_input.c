@@ -3280,7 +3280,7 @@ static bool console_command(char *line, bool whole)
 #endif
 #if CONFIG_MUSE_LONG_NOTES
     /* Read-only, no audio, account IDs, thread IDs or remote record/send. */
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_18
     unsigned lines;
     if (!strncmp(line, "slide.lines=", 12) && sscanf(line + 12, "%u", &lines) == 1) {
         muse_ui_slide_lines(lines);

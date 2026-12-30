@@ -70,7 +70,15 @@ static const char *TAG = "board";
 #if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_ENHANCED_UI
 /* Bound the time a single LVGL band owns the bus and keep room for
  * the current avatar pack when the panel shadow and wake engine coexist. */
+#if CONFIG_MUSE_UI_THEME && CONFIG_MUSE_OUTFIT_COLORS && CONFIG_MUSE_LONG_NOTES && \
+    CONFIG_MUSE_SCREEN_ROTATION && CONFIG_MUSE_MOTION_GESTURES
+#include "muse_slide_rows.h"
+/* Seven full-width strips. Keep the internal DMA buffers unchanged. */
+#define DRAW_BUF_LINES SLIDE_H
+_Static_assert(BSP_LCD_H_RES == SLIDE_W && BSP_LCD_V_RES == SLIDE_SCREEN_H, "1.8 slide geometry");
+#else
 #define DRAW_BUF_LINES 32
+#endif
 #else
 #define DRAW_BUF_LINES 112
 #endif
@@ -185,6 +193,13 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (bsp_touch_new(NULL, &s_tp) != ESP_OK) {
         return NULL;
     }
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_SCREEN_ROTATION
+    /* Match the BSP's CST816S/CST820 selection. Direct QSPI windows
+     * bypass esp_lcd_panel_set_gap. Keep the normal panel driver on
+     * FT3168 (V1) or when we cannot confirm V2. */
+    if (i2c_master_probe(bsp_i2c_get_handle(), 0x15, 50) == ESP_OK)
+        muse_lcd_bands_set_gap(16, 0);
+#endif
     esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
     tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
