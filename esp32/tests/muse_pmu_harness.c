@@ -281,6 +281,51 @@ static void diagnostics(void)
     assert(total_writes() == writes);
 }
 
+static int checks_left;
+static bool v2_ready(void) { return checks_left-- > 0; }
+
+static void trim_rails(void)
+{
+    assert(muse_pmu_init(&s_bus, true) == ESP_OK);
+    s_regs[0x80] = 0xef;
+    s_regs[0x90] = 0xff;
+    s_regs[0x91] = 0xa5;
+    s_regs[0x64] = 3;
+    uint8_t orig[256];
+    memcpy(orig, s_regs, sizeof(orig));
+    int writes = total_writes();
+    checks_left = 0;
+    assert(muse_pmu_keep_rails_checked(0x11, 1, v2_ready) != ESP_OK);
+    checks_left = 2;
+    s_fail_read = 0x91;
+    assert(muse_pmu_keep_rails_checked(0x11, 1, v2_ready) != ESP_OK);
+    s_fail_read = -1;
+    assert(total_writes() == writes);
+    for (int i = 0; i < 3; ++i) {
+        checks_left = 2;
+        s_fail_write = (int[]){0x80, 0x90, 0x91}[i];
+        assert(muse_pmu_keep_rails_checked(0x11, 1, v2_ready) != ESP_OK);
+        assert(memcmp(s_regs, orig, sizeof(orig)) == 0);
+    }
+    s_fail_write = -1;
+    checks_left = 1;
+    assert(muse_pmu_keep_rails_checked(0x11, 1, v2_ready) != ESP_OK);
+    assert(memcmp(s_regs, orig, sizeof(orig)) == 0);
+    checks_left = 2;
+    assert(muse_pmu_keep_rails_checked(0x11, 1, v2_ready) == ESP_OK && checks_left == 0);
+    orig[0x80] = 0xe1;
+    orig[0x90] = 1;
+    orig[0x91] = 0xa4;
+    assert(memcmp(s_regs, orig, sizeof(orig)) == 0 && !s_writes[0x64]);
+    writes = total_writes();
+    checks_left = 1;
+    assert(muse_pmu_keep_rails_checked(0x11, 1, v2_ready) == ESP_OK);
+    assert(total_writes() == writes);
+    s_regs[0x80] = 0xff;
+    checks_left = 2;
+    assert(muse_pmu_keep_rails_checked(0x11, 1, v2_ready) == ESP_OK && s_regs[0x80] == 0xf1);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -293,6 +338,7 @@ int main(int argc, char **argv)
     case 5: sixteen_second_errors(); break;
     case 6: latched_press_seen_up_at_the_read_before(); break;
     case 7: diagnostics(); break;
+    case 8: trim_rails(); break;
     default: return 2;
     }
     return 0;

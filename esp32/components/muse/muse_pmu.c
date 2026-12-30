@@ -178,6 +178,44 @@ esp_err_t muse_pmu_keep_rails(uint8_t dcdc, uint16_t ldo)
     return ESP_OK;
 }
 
+esp_err_t muse_pmu_keep_rails_checked(uint8_t dcdc, uint16_t ldo, bool (*ready)(void))
+{
+    const uint8_t reg[] = {REG_DCDC_ONOFF, REG_LDO_ONOFF0, REG_LDO_ONOFF1};
+    uint8_t saved[3];
+    if (!s_dev || !ready || !ready()) return ESP_ERR_INVALID_STATE;
+    for (int i = 0; i < 3; ++i) {
+        ESP_RETURN_ON_ERROR(rd(reg[i], &saved[i]), TAG, "read rail enables");
+    }
+    const uint8_t want[] = {
+        saved[0] & (0xe0 | dcdc), saved[1] & ldo, saved[2] & (0xfe | (ldo >> 8)),
+    };
+    int attempted = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (want[i] == saved[i]) continue;
+        attempted = i + 1;
+        if (wr(reg[i], want[i]) != ESP_OK) goto restore;
+    }
+    if (!attempted) return ESP_OK;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    for (int i = 0; i < 3; ++i) {
+        uint8_t value;
+        if (rd(reg[i], &value) != ESP_OK || value != want[i]) goto restore;
+    }
+    if (ready()) return ESP_OK;
+
+restore:
+    while (attempted) {
+        int i = --attempted;
+        if (want[i] == saved[i]) continue;
+        uint8_t value;
+        if (rd(reg[i], &value) == ESP_OK && value == saved[i]) continue;
+        if (wr(reg[i], saved[i]) != ESP_OK || rd(reg[i], &value) != ESP_OK || value != saved[i]) {
+            ESP_LOGW(TAG, "failed to restore rail register %02x", reg[i]);
+        }
+    }
+    return ESP_FAIL;
+}
+
 esp_err_t muse_pmu_set_key_shutdown(bool on)
 {
     uint8_t v = 0;

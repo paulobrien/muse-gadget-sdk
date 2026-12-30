@@ -101,6 +101,17 @@ static esp_err_t reset_panel_and_touch(void)
     return ESP_OK;
 }
 
+/* V2 only. The vendor identifies CST820 at 0x15 (V1 FT3168 at 0x38).
+ * Verify touch, the ES8311 and the QMI8658 before and after trimming.
+ * No periodic probing or changes to charging, RTCLDO or DCDC5. */
+static bool v2_peripherals_ready(void)
+{
+    i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
+    return i2c_master_probe(bus, 0x15, 50) == ESP_OK &&
+           i2c_master_probe(bus, 0x18, 50) == ESP_OK &&
+           i2c_master_probe(bus, 0x6b, 50) == ESP_OK;
+}
+
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "i2c");
@@ -110,6 +121,12 @@ static esp_err_t init(void)
         ESP_LOGW(TAG, "no PMU: PWR button and battery unavailable");
         return ESP_OK;
     }
+    /* DCDC1 feeds VCC3V3 and ALDO1 feeds A3V3. Leave the shared
+     * VSYS/DCDC5 switch node as found. The other outputs have no loads
+     * on the published schematic. Fail open on unidentified hardware. */
+    esp_err_t rails = muse_pmu_keep_rails_checked(0x11, 0x01, v2_peripherals_ready);
+    if (rails == ESP_OK) ESP_LOGI(TAG, "1.8 V2 rail check passed");
+    else ESP_LOGW(TAG, "1.8 V2 rail trim skipped or failed (%s)", esp_err_to_name(rails));
     (void)muse_pmu_poll_key();   /* the press that turned the board on may still be latched */
     return ESP_OK;
 }

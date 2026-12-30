@@ -44,6 +44,10 @@ esp_err_t muse_pmu_init(i2c_master_bus_handle_t bus, bool key_irqs);
  * in bit 8. Turns nothing on. */
 esp_err_t muse_pmu_keep_rails(uint8_t dcdc, uint16_t ldo);
 
+/* Boot only, before other tasks can change any enables. Recheck the board's
+ * bus devices and restore the previous enables on failed verification. */
+esp_err_t muse_pmu_keep_rails_checked(uint8_t dcdc, uint16_t ldo, bool (*ready)(void));
+
 /* Whether holding PWR powers the board off: past the 10 s hold-off, and after
  * 16 s where the PMU has that on. Boards that talk on PWR turn it on
  * after muse_pmu_init(), off while PWR is held (a talk can outlast both) and on
