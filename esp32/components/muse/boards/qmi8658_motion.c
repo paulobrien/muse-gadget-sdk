@@ -18,6 +18,7 @@
  * https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75C
  * 0x6b, WHO_AM_I=5, little-endian auto increment, +/-2 g, low-power 21 Hz.
  * Only the input task owns this device. Reuse the BSP's shared bus. */
+#include "sdkconfig.h"
 #include "qmi8658_motion.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -98,3 +99,105 @@ esp_err_t muse_qmi8658_read(muse_motion_sample_t *out)
     }
     return ESP_OK;
 }
+
+#if MUSE_ROUND_WOM
+#include <stdatomic.h>
+#include "muse_board.h"
+#include "driver/gpio.h"
+#include "esp_sleep.h"
+
+/* 32 MiB 1.75C, U3 INT1. GPIO38 is the panel clock. Never drive the pad.
+ * The input task owns the I2C device and waits on the same notification as
+ * the buttons. The ISR only masks the level and signals that task. */
+#define MOTION_PIN GPIO_NUM_21
+static TaskHandle_t s_owner;
+static atomic_bool s_pending;
+static bool s_verified;
+
+static void motion_irq(void *arg)
+{
+    gpio_intr_disable(MOTION_PIN);
+    atomic_store(&s_pending, true);
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(s_owner, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+static esp_err_t wait_cmd(bool done)
+{
+    for (int i = 0; i < 8; ++i) {
+        uint8_t status;
+        ESP_RETURN_ON_ERROR(read_regs(0x2d, &status, 1), "imu", "command status");
+        if (!!(status & 0x80) == done) return ESP_OK;
+        vTaskDelay(1);
+    }
+    return ESP_ERR_TIMEOUT;
+}
+
+/* QMI8658C section 9, plus the Waveshare SensorLib CTRL8 handshake.
+ * Retain the normal 21 Hz +/-2 g scale. No data-ready interrupts. */
+static esp_err_t configure_wom(uint8_t threshold, bool initial_high)
+{
+    ESP_RETURN_ON_ERROR(write_reg(0x08, 0), "imu", "stop");
+    ESP_RETURN_ON_ERROR(write_reg(0x02, 0x40), "imu", "mask");
+    ESP_RETURN_ON_ERROR(write_reg(0x09, 0x80), "imu", "handshake");
+    ESP_RETURN_ON_ERROR(write_reg(0x0b, threshold), "imu", "threshold");
+    ESP_RETURN_ON_ERROR(write_reg(0x0c, (initial_high ? 0x80 : 0) | 3), "imu", "blanking");
+    ESP_RETURN_ON_ERROR(write_reg(0x0a, 8), "imu", "configure");
+    ESP_RETURN_ON_ERROR(wait_cmd(true), "imu", "done");
+    ESP_RETURN_ON_ERROR(write_reg(0x0a, 0), "imu", "ack");
+    ESP_RETURN_ON_ERROR(wait_cmd(false), "imu", "clear");
+    if (threshold) {
+        ESP_RETURN_ON_ERROR(write_reg(0x02, 0x48), "imu", "INT1");
+    }
+    return write_reg(0x08, 0x21);
+}
+
+esp_err_t muse_qmi8658_arm(void)
+{
+    if (!s_owner) {
+        gpio_config_t in = { .pin_bit_mask = BIT64(MOTION_PIN), .mode = GPIO_MODE_INPUT,
+                             .pull_down_en = GPIO_PULLDOWN_ENABLE };
+        ESP_RETURN_ON_ERROR(gpio_config(&in), "imu", "input");
+        ESP_RETURN_ON_ERROR(muse_gpio_isr_service(), "imu", "isr service");
+        ESP_RETURN_ON_ERROR(gpio_isr_handler_add(MOTION_PIN, motion_irq, NULL), "imu", "isr");
+        s_owner = xTaskGetCurrentTaskHandle();
+    }
+    ESP_RETURN_ON_ERROR(gpio_intr_disable(MOTION_PIN), "imu", "disable");
+    if (!s_verified) {
+        /* Prove the route against a weak pull-down before relying on it. */
+        ESP_RETURN_ON_ERROR(configure_wom(70, true), "imu", "test high");
+        vTaskDelay(1);
+        if (!gpio_get_level(MOTION_PIN)) return ESP_ERR_INVALID_RESPONSE;
+    }
+    ESP_RETURN_ON_ERROR(configure_wom(70, false), "imu", "arm");
+    vTaskDelay(1);
+    if (gpio_get_level(MOTION_PIN)) return ESP_ERR_INVALID_RESPONSE;
+    s_verified = true;
+    atomic_store(&s_pending, false);
+    ESP_RETURN_ON_ERROR(esp_sleep_enable_gpio_wakeup(), "imu", "wake source");
+    ESP_RETURN_ON_ERROR(gpio_wakeup_enable(MOTION_PIN, GPIO_INTR_HIGH_LEVEL), "imu", "wake");
+    return gpio_intr_enable(MOTION_PIN);
+}
+
+bool muse_qmi8658_pending(void)
+{
+    return atomic_load(&s_pending);
+}
+
+esp_err_t muse_qmi8658_check(bool *event)
+{
+    uint8_t status;
+    ESP_RETURN_ON_ERROR(read_regs(0x2f, &status, 1), "imu", "wake status");
+    *event = (status & 4) != 0;
+    return ESP_OK;
+}
+
+esp_err_t muse_qmi8658_disarm(void)
+{
+    gpio_intr_disable(MOTION_PIN);
+    gpio_wakeup_disable(MOTION_PIN);
+    atomic_store(&s_pending, false);
+    return configure_wom(0, false);
+}
+#endif

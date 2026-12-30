@@ -16,6 +16,9 @@
 
 #include "muse_motion.h"
 #include "muse_motion_core.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#include "boards/qmi8658_motion.h"
+#endif
 #include "muse_board.h"
 #include "muse_settings.h"
 #if CONFIG_MUSE_SCREEN_ROTATION
@@ -70,8 +73,64 @@ unsigned muse_motion_wake_count(void) { return atomic_load(&s_wakes); }
 #else
 bool muse_motion_quiet(void) { return atomic_load(&s_quiet); }
 #endif
+#if MUSE_ROUND_WOM
+static atomic_uint s_arms, s_irqs, s_checks, s_drift, s_fallback;
+static atomic_bool s_armed;
+static bool s_holding;
+static muse_motion_sample_t s_anchor;
+static uint32_t s_still_since;
+
+static bool near_anchor(muse_motion_sample_t a, int limit)
+{
+    int64_t x = a.x - s_anchor.x, y = a.y - s_anchor.y, z = a.z - s_anchor.z;
+    return x*x + y*y + z*z < limit*limit;
+}
+
+/* Fail closed to the original polling path for this boot. Reset only
+ * the IMU if an I2C error interrupted the command handshake. */
+static void failed(esp_err_t err);
+static void resume_polling(uint32_t now, unsigned reason)
+{
+    atomic_store(&s_armed, false);
+    s_holding = false;
+    s_last_sample = now;
+    s_polled = false;
+    if (muse_qmi8658_disarm() != ESP_OK) {
+        reason = 4;
+        if (muse_board->motion_enable(true) != ESP_OK) failed(ESP_FAIL);
+    }
+    if (reason) atomic_store(&s_fallback, reason);
+}
+
+static void try_standby(muse_motion_sample_t a, uint32_t now, bool eligible)
+{
+    if (!eligible || atomic_load(&s_fallback) || !s_core.have_reference ||
+        s_core.moving || s_core.settling || s_core.lowering || s_core.rising ||
+        s_core.rise_pending || s_core.bad || s_core.woke || s_core.rebase) {
+        s_holding = false;
+        return;
+    }
+    if (!s_holding || !near_anchor(a, 65)) {
+        s_anchor = a;
+        s_still_since = now;
+        s_holding = true;
+        return;
+    }
+    if (now - s_still_since < 1500) return;
+    if (muse_qmi8658_arm() != ESP_OK) {
+        resume_polling(now, 1);
+        return;
+    }
+    atomic_fetch_add(&s_arms, 1);
+    atomic_store(&s_armed, true);
+}
+#endif
+
 uint32_t muse_motion_poll_ms(void)
 {
+#if MUSE_ROUND_WOM
+    if (atomic_load(&s_armed)) return 1000;
+#endif
 #if CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
     if (!muse_state_asleep()) return 20;
 #endif
@@ -131,6 +190,54 @@ bool muse_motion_tick(uint32_t now)
     s_auto_asked = turning;
     wanted |= !asleep && turning;
 #endif
+    muse_motion_sample_t a;
+#if MUSE_ROUND_WOM
+    bool standby = asleep && lift && wanted;
+    bool parked = atomic_load(&s_armed);
+    bool event = false;
+    if (!standby) {
+        s_holding = false;
+        if (parked) resume_polling(now, 0);
+        parked = false;
+    }
+    if (parked) {
+        if (!muse_qmi8658_pending() && now - s_last_poll < 1000) return false;
+        s_last_poll = now;
+        if (muse_qmi8658_check(&event) != ESP_OK) {
+            resume_polling(now, 2);
+            return false;
+        }
+        bool pin = muse_qmi8658_pending();
+        if (pin) atomic_fetch_add(&s_irqs, 1);
+        else atomic_fetch_add(&s_checks, 1);
+        /* Keep the settled gravity reference across an intentional gap
+         * only. An unacknowledged line or missed interrupt stops rearming. */
+        if (pin || event) {
+            muse_motion_sample_t first;
+            bool fresh = muse_board->motion_read(&first) == ESP_OK;
+            resume_polling(now, pin == event ? 0 : 3);
+            if (!muse_motion_active()) return false;
+            s_core.last_ms = now;
+            if (fresh) {
+                a = first;
+                goto classify;
+            }
+            return false;
+        }
+        /* Catch slow tilts below the interrupt threshold, a missing
+         * wire or a stopped accelerometer. */
+        if (muse_board->motion_read(&a) != ESP_OK) {
+            resume_polling(now, 2);
+            return false;
+        }
+        if (near_anchor(a, 95)) return false;
+        atomic_fetch_add(&s_drift, 1);
+        resume_polling(now, 0);
+        if (!muse_motion_active()) return false;
+        s_core.last_ms = now;
+        goto classify;
+    }
+#endif
     if (wanted != s_requested || retry) {
         s_requested = wanted;
         clear_state();
@@ -148,13 +255,17 @@ bool muse_motion_tick(uint32_t now)
     if (s_polled && (uint32_t)(now - s_last_poll) < interval) return false;
     s_polled = true;
     s_last_poll = now;
-    muse_motion_sample_t a;
     esp_err_t err = muse_board->motion_read(&a);
     if (err == ESP_ERR_NOT_FINISHED && (uint32_t)(now - s_last_sample) < 1000) return false;
     if (err != ESP_OK) {
         failed(err);
         return false;
     }
+#if MUSE_ROUND_WOM
+classify:
+    s_last_poll = now;
+    s_polled = true;
+#endif
     s_last_sample = now;
     atomic_store(&s_x, a.x);
     atomic_store(&s_y, a.y);
@@ -165,6 +276,9 @@ bool muse_motion_tick(uint32_t now)
     bool wake = muse_motion_update(&s_core, a, now);
     atomic_store(&s_pose, s_core.pose);
     atomic_store(&s_quiet, muse_settings_face_down_quiet() && s_core.pose == MUSE_POSE_DOWN);
+#if MUSE_ROUND_WOM
+    try_standby(a, now, standby && !wake);
+#endif
     wake = wake && lift;
     if (wake && asleep) {
         atomic_fetch_add(&s_wakes, 1);
@@ -186,6 +300,11 @@ void muse_motion_status(void)
 #if CONFIG_MUSE_SCREEN_ROTATION
     printf(",\"angle\":%u,\"edge\":%d,\"upright\":%d,\"rotation\":%d",
            90 * muse_display_turn(), muse_motion_edge(), muse_settings_upright(), muse_settings_rotation());
+#endif
+#if MUSE_ROUND_WOM
+    printf(",\"armed\":%s,\"arms\":%u,\"irqs\":%u,\"checks\":%u,\"drift\":%u,\"fallback\":%u",
+           atomic_load(&s_armed) ? "true" : "false", atomic_load(&s_arms),
+           atomic_load(&s_irqs), atomic_load(&s_checks), atomic_load(&s_drift), atomic_load(&s_fallback));
 #endif
     puts("}");
     fflush(stdout);

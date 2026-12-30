@@ -20,3 +20,11 @@
 
 esp_err_t muse_qmi8658_enable(i2c_master_bus_handle_t bus, bool enable);
 esp_err_t muse_qmi8658_read(muse_motion_sample_t *out);
+
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
+#define MUSE_ROUND_WOM 1
+esp_err_t muse_qmi8658_arm(void);
+bool muse_qmi8658_pending(void);
+esp_err_t muse_qmi8658_check(bool *event);
+esp_err_t muse_qmi8658_disarm(void);
+#endif
