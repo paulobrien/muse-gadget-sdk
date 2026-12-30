@@ -3797,6 +3797,10 @@ static void serial_task(void *arg)
             bool whole = read_line(line ? line : none, line ? SERIAL_LINE : sizeof(none));
             if (line && whole && muse_local_press_console(line)) {
                 /* update.arm: the wired console's own word, an update with no press (never the Nordic UART's) */
+#if MUSE_PHRASE_DEMO
+            } else if (line && whole && muse_phrase_console(line)) {
+                /* Wired, local demo only. */
+#endif
 #if MUSE_PHONE_PORTAL
             } else if (line && whole && !strcmp(line, "wifi.portal.test")) {
                 printf("@wifi_portal %s\n", muse_portal_start(true) ? "requested" : "busy");

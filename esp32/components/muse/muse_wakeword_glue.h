@@ -25,6 +25,11 @@
 #include "freertos/queue.h"
 #include "sdkconfig.h"
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+#define MUSE_PHRASE_DEMO 1
+bool muse_phrase_console(const char *line);
+#endif
+
 /*
  * Firmware glue for hands-free wake word ("Hey Muse"): the audio
  * tap in muse_voice's read loop, the wake task that feeds the runner

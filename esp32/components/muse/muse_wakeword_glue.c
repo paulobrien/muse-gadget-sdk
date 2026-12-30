@@ -92,6 +92,19 @@ static bool s_started;
  * (see ww_runner.h). Writers: s_mode and s_disables any task;
  * s_playback, s_ptt_turn and s_pending_* muse_voice; s_applied_* and the
  * rest the wake task. */
+#if MUSE_PHRASE_DEMO
+#include <stdio.h>
+#include "muse_phrase.h"
+#include "muse_call.h"
+static atomic_bool s_demo;
+static atomic_int s_command, s_result, s_examples, s_best, s_limit;
+enum { DEMO_OFF, DEMO_TAKE, DEMO_READY, DEMO_TEST, DEMO_PASS, DEMO_LIVE,
+       DEMO_HIT, DEMO_QUIET, DEMO_LENGTH, DEMO_MISS, DEMO_BLOCKED };
+enum { TAKE=1, PRACTICE, ARM, CLEAR, CANCEL };
+static ph_matcher *s_ph; // wake task owns the arena and all matching
+static int64_t s_expiry;
+static bool s_passed, s_in_call;
+#endif
 static atomic_uint s_mode;      /* desired listening opt-in */
 /* Disable generation: bumped by every disable. A press carries the value
  * from when its wake was heard, and muse_voice drops the turn once it
@@ -142,6 +155,9 @@ const char *muse_wakeword_runner_kind(void)
 
 bool muse_wakeword_enabled(void)
 {
+#if MUSE_PHRASE_DEMO
+    if (atomic_load(&s_demo)) return true;
+#endif
     return s_started && atomic_load(&s_mode) != MUSE_WAKE_OFF;
 }
 
@@ -151,6 +167,12 @@ static bool permitted(void)
 {
     unsigned mode = atomic_load(&s_mode);
 #if CONFIG_MUSE_LONG_NOTES
+#if MUSE_PHRASE_DEMO
+    if (atomic_load(&s_demo)) {
+        if (!muse_state_power().usb || muse_state_on_battery()) return false;
+        mode = MUSE_WAKE_USB;
+    }
+#endif
     if (!mode) return false;
     bool asleep = muse_state_asleep();
     bool usb = asleep && muse_state_power().usb && !muse_state_on_battery();
@@ -260,6 +282,9 @@ static void set_mode(unsigned mode)
         }
         return;
     }
+#if MUSE_PHRASE_DEMO
+    if (atomic_load(&s_demo)) atomic_store(&s_command, CLEAR);
+#endif
     muse_settings_set_wakeword_mode(mode);
     /* Publish only. The wake task applies the transition, so a
      * redundant enable cannot reset a live session out from under
@@ -322,7 +347,11 @@ static void tick(const muse_wakeword_input_t *in)
     if (before == MUSE_WW_IDLE && now == MUSE_WW_ARMED) {
 #if CONFIG_MUSE_WAKEWORD_STARTS_CALL
 #if CONFIG_MUSE_LONG_NOTES
-        if (muse_wakeword_calls())
+        if (muse_wakeword_calls()
+#if MUSE_PHRASE_DEMO
+            || atomic_load(&s_demo)
+#endif
+        )
 #endif
         {
             /* Muse speaks its replies in a call only: a voice note's reply is a caption in silence. So a wake asks for a
@@ -489,6 +518,113 @@ static void snapshot_status(void)
     }
 }
 
+#if MUSE_PHRASE_DEMO
+bool muse_phrase_console(const char *line)
+{
+    if (strncmp(line,"molly.",6)) return false;
+    const char *cmd=line+6;
+    int op = !strcmp(cmd,"take") ? TAKE : !strcmp(cmd,"test") ? PRACTICE :
+             !strcmp(cmd,"arm") ? ARM : !strcmp(cmd,"clear") ? CLEAR :
+             !strcmp(cmd,"cancel") ? CANCEL : 0;
+    if (op && s_started) atomic_store(&s_command,op);
+    printf("@molly {\"state\":%d,\"count\":%d,\"best\":%d,\"cut\":%d,\"busy\":%d}\n",
+           s_started ? atomic_load(&s_result) : DEMO_BLOCKED, atomic_load(&s_examples),
+           atomic_load(&s_best),atomic_load(&s_limit),atomic_load(&s_command));
+    return true;
+}
+
+static void demo_end(int result)
+{
+    atomic_store(&s_demo,false);
+    if (s_ph) ph_reset(s_ph);
+    atomic_store(&s_result,result);
+    s_expiry=esp_timer_get_time()+600000000LL;
+    muse_state_nudge();
+}
+
+static void demo_poll(void)
+{
+    int op=atomic_exchange(&s_command,0);
+    if (!s_ph && !op) return;
+    int64_t now=esp_timer_get_time();
+    bool active=atomic_load(&s_demo);
+    int result=atomic_load(&s_result);
+    bool usb=muse_state_power().usb && !muse_state_on_battery();
+    if (op==CLEAR || (s_ph && (!usb || (!active && now>=s_expiry)))) {
+        if (active) atomic_fetch_add(&s_disables,1);
+        if (s_ph) { memset(s_ph,0,sizeof(*s_ph)); free(s_ph); s_ph=NULL; }
+        s_passed=false;
+        atomic_store(&s_examples,0);
+        atomic_store(&s_best,0);
+        atomic_store(&s_limit,0);
+        demo_end(DEMO_OFF);
+        return;
+    }
+    if (active) {
+        if (result==DEMO_HIT) {
+            if (muse_call_owner_active()) s_in_call=true;
+            else if (s_in_call || now>=s_expiry) demo_end(DEMO_READY);
+        } else if (op==CANCEL || !permitted() || s_playback || s_ptt_turn || muse_call_owner_active()) {
+            demo_end(DEMO_BLOCKED);
+        } else if (now>=s_expiry) {
+            demo_end(DEMO_MISS);
+        }
+        return;
+    }
+    if (!op || op==CANCEL) return;
+    if (!usb || atomic_load(&s_mode) || muse_call_owner_active() || s_playback || s_ptt_turn ||
+        s_applied_enabled || (op!=TAKE && (!s_ph || s_ph->count!=PH_N)) ||
+        (op==ARM && !s_passed) || (op==TAKE && s_ph && s_ph->count==PH_N)) {
+        atomic_store(&s_result,DEMO_BLOCKED);
+        return;
+    }
+    if (!s_ph) {
+        s_ph=heap_caps_malloc(sizeof(*s_ph),MUSE_BIG_CAPS);
+        if (!s_ph) { atomic_store(&s_result,DEMO_BLOCKED); return; }
+        ph_init(s_ph);
+    }
+    ph_reset(s_ph);
+    atomic_store(&s_best,1000);
+    s_in_call=false;
+    s_expiry=now+(op==ARM ? 90000000LL : op==TAKE ? 5000000LL : 12000000LL);
+    atomic_store(&s_result,op==TAKE ? DEMO_TAKE : op==PRACTICE ? DEMO_TEST : DEMO_LIVE);
+    atomic_store(&s_demo,true);
+    if (!permitted()) { demo_end(DEMO_BLOCKED); return; }
+    muse_state_poke();
+    muse_state_nudge();
+}
+
+static bool demo_audio(const int16_t *pcm)
+{
+    int result=atomic_load(&s_result);
+    if (result==DEMO_HIT || !s_ph || atomic_load(&s_command) || !permitted()) return false;
+    ph_frame f=ph_extract(s_ph,pcm);
+    if (result==DEMO_TAKE) {
+        s_ph->take[s_ph->pos++]=f;
+        if (s_ph->pos==PH_TAKE) {
+            int rc=ph_enrol(s_ph);
+            atomic_store(&s_examples,s_ph->count);
+            atomic_store(&s_limit,(int)(s_ph->cutoff*1000));
+            demo_end(rc==-1 ? DEMO_QUIET : rc==-2 ? DEMO_LENGTH : DEMO_READY);
+        }
+    } else if (result==DEMO_TEST || result==DEMO_LIVE) {
+        float score=ph_step(s_ph,f,-1);
+        if (score*1000<atomic_load(&s_best)) atomic_store(&s_best,(int)(score*1000));
+        if (score<s_ph->cutoff) {
+            if (result==DEMO_TEST) {
+                s_passed=true;
+                demo_end(DEMO_PASS);
+            } else {
+                atomic_store(&s_result,DEMO_HIT);
+                s_expiry=esp_timer_get_time()+8000000;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+#endif
+
 static muse_wakeword_input_t next_input(const int16_t *pcm)
 {
     /* One suppression gate for the core: own-voice playback and a
@@ -502,6 +638,13 @@ static muse_wakeword_input_t next_input(const int16_t *pcm)
         .playback = s_applied_playback || s_applied_ptt_turn,
         .enabled = s_applied_enabled,
     };
+#if MUSE_PHRASE_DEMO
+    if (atomic_load(&s_demo)) {
+        in.event = !in.playback && !in.ptt_down && !in.ptt_up && demo_audio(pcm)
+                   ? WW_EVENT_WAKE : WW_EVENT_NONE;
+        return in;
+    }
+#endif
     in.event = ww_runner_feed(s_runner, pcm, MUSE_AUDIO_CHUNK);
     return in;
 }
@@ -511,6 +654,9 @@ static void wake_task(void *arg)
     (void)arg;
     static muse_ww_chunk_t item;
     for (;;) {
+#if MUSE_PHRASE_DEMO
+        demo_poll();
+#endif
         apply_requests();
         /* A waiting wake ends on the clock too, whether or not audio came
          * meanwhile (a stalled tap, a reply playing): end it and its pre-roll. */
@@ -551,6 +697,9 @@ static void wake_task(void *arg)
                 muse_state_set_caption("%s", "");   /* the wake's prompt, as when no speech follows */
             }
             ww_runner_reset(s_runner);   /* nor the model's history */
+#if MUSE_PHRASE_DEMO
+            if (atomic_load(&s_demo) && s_ph) ph_reset(s_ph);
+#endif
         }
         s_have_seq = true;
         if (!s_applied_playback && !s_applied_ptt_turn) {
