@@ -10,6 +10,7 @@
  * limitations under the License.
  */
 #include "muse_avatar_render.h"
+#include <string.h>
 
 /* Five fraction bits fit between the packed RGB565 lanes without carrying
  * blue into red. This avoids float math and per-pixel division on the S3. */
@@ -25,8 +26,8 @@ static uint16_t average(uint16_t a,uint16_t b) {
 /* 192 to 304 is exactly 12 to 19. For a full movie row these are the
  * same nearest half-pixel phases as the clipped path below. Round each
  * horizontal average before mixing rows, including at the group seams. */
-static inline void movie_304(uint16_t *dst,const uint16_t *u,const uint16_t *v,bool mix) {
-    for(int x=0;x<192;x+=12,dst+=19,u+=12,v+=12) {
+static inline void movie_304(uint16_t *dst,const uint16_t *u,const uint16_t *v,bool mix,int groups) {
+    for(;groups>0;--groups,dst+=19,u+=12,v+=12) {
 #define POINT(i) (mix ? average(u[i],v[i]) : u[i])
 #define HALF(i) (mix ? average(average(u[i],u[(i)+1]),average(v[i],v[(i)+1])) : average(u[i],u[(i)+1]))
         dst[0]=POINT(0); dst[1]=HALF(0); dst[2]=POINT(1); dst[3]=HALF(1);
@@ -101,8 +102,25 @@ bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const ui
              * multiplications and unnecessary neighbor reads on moving frames. */
             bool mix_y=wy>=8 && wy<24;
             if(wy>=24)upper=lower;
-            if(!alpha && source_w==192 && w==304 && start==left && stop==left+303) {
-                movie_304(row+start-x0,upper,lower,mix_y);
+            if(!alpha && source_w==192 && w==304) {
+                /* A moving tile usually exposes a prefix or suffix. Keep
+                 * the same fast interpolation for all complete groups. */
+                uint16_t part[19], *out=row+start-x0;
+                int offset=start-left, count=stop-start+1;
+                int group=offset/19, skip=offset%19;
+                if(skip) {
+                    int take=count<19-skip?count:19-skip;
+                    movie_304(part,upper+group*12,lower+group*12,mix_y,1);
+                    memcpy(out,part+skip,take*sizeof(*out));
+                    out+=take; count-=take; ++group;
+                }
+                int whole=count/19;
+                if(whole) movie_304(out,upper+group*12,lower+group*12,mix_y,whole);
+                if(count%19) {
+                    group+=whole;
+                    movie_304(part,upper+group*12,lower+group*12,mix_y,1);
+                    memcpy(out+whole*19,part,(count%19)*sizeof(*out));
+                }
                 continue;
             }
             /* A 192 px movie at 320 px repeats five horizontal phases for

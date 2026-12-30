@@ -64,6 +64,7 @@ static bool s_slide;
 static int s_slide_next;
 static unsigned s_slide_last;
 static atomic_uint s_slide_intervals, s_slide_us, s_slide_max;
+static atomic_uint s_slide_bands, s_slide_send, s_slide_hold, s_slide_bytes;
 
 void muse_edge_slide(bool active)
 {
@@ -75,6 +76,9 @@ static void slide_status(void)
 {
     printf(",\"slide_intervals\":%u,\"slide_us\":%u,\"slide_max_us\":%u",
            atomic_load(&s_slide_intervals), atomic_load(&s_slide_us), atomic_load(&s_slide_max));
+    printf(",\"bands\":%u,\"send_us\":%u,\"te_us\":%u,\"wire_bytes\":%u",
+           atomic_load(&s_slide_bands), atomic_load(&s_slide_send),
+           atomic_load(&s_slide_hold), atomic_load(&s_slide_bytes));
 }
 #elif PANEL_EDGE
 static void slide_status(void) {}
@@ -82,7 +86,7 @@ static void slide_status(void) {}
 
 typedef struct {
 #if ROUND_SLIDE
-    bool slide, continuation;
+    bool slide, continuation, burst;
     uint8_t inset;
 #endif
 #if PANEL_EDGE
@@ -478,6 +482,7 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
             unsigned now = (unsigned)esp_timer_get_time();
             if (s_slide_last) {
                 unsigned dt = now - s_slide_last;
+                b.burst = dt < 100000 && s_slide_next == 0;
                 atomic_fetch_add(&s_slide_intervals, 1);
                 atomic_fetch_add(&s_slide_us, dt);
                 if (dt > atomic_load(&s_slide_max)) atomic_store(&s_slide_max, dt);
@@ -971,7 +976,17 @@ static void send_band(const band_t *b, int *k)
     }
     s_band_out = true;   /* a lost piece fails this band (piece_lost) */
     s_band_sending = b->gen;
+#if ROUND_SLIDE
+    unsigned begin = b->slide ? (unsigned)esp_timer_get_time() : 0;
+#endif
     send_band_pieces(b, k);
+#if ROUND_SLIDE
+    if (b->slide) {
+        atomic_fetch_add(&s_slide_send, (unsigned)esp_timer_get_time() - begin);
+        atomic_fetch_add(&s_slide_bands, 1);
+        atomic_fetch_add(&s_slide_bytes, (b->x2 - b->x1) * (b->y2 - b->y1) * 2);
+    }
+#endif
     s_band_out = false;
 }
 
@@ -984,10 +999,16 @@ static void send_band_pieces(const band_t *b, int *k)
     /* At 90/270 degrees each LVGL strip spans nearly the full scan.
      * Sync once at the start of the moving page, not once per strip.
      * Exclude the burst from the normal TE timing estimator. */
-    if (b->continuation) s_band_bytes = 0;
+    unsigned start = b->slide ? (unsigned)esp_timer_get_time() : 0;
+    if (b->continuation || b->burst) s_band_bytes = 0;
     else
 #endif
-    te_band(b->y1, b->y2, row * (size_t)(b->y2 - b->y1));
+    {
+        te_band(b->y1, b->y2, row * (size_t)(b->y2 - b->y1));
+#if ROUND_SLIDE
+        if (b->slide) atomic_fetch_add(&s_slide_hold, (unsigned)esp_timer_get_time() - start);
+#endif
+    }
     int rows = s_chunk_bytes / row & ~1;
     /* LVGL sends no more until this band is done, so nothing is still
      * counting down. */
@@ -1009,7 +1030,7 @@ static void send_band_pieces(const band_t *b, int *k)
             return;
         }
 #if ROUND_SLIDE
-        if (b->inset) {
+        if (b->inset || (b->slide && (b->turn & 1))) {
             int height = b->turn & 1 ? b->x2 - b->x1 : b->y2 - b->y1;
             muse_slide_copy((uint16_t *)s_chunk[*k], (const uint16_t *)b->data,
                             height, b->inset, y - b->y1, h, b->turn);

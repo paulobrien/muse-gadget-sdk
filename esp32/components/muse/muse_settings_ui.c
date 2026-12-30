@@ -2235,6 +2235,9 @@ typedef struct {
     bool blocked;
 } notes_ui_t;
 static notes_ui_t s_menu_notes, s_quick;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+static bool s_check_on_arrival;
+#endif
 
 static void tick_journal(notes_ui_t *ui)
 {
@@ -2402,14 +2405,31 @@ void muse_notes_tile_visible(bool visible)
     s_notes_visible = visible;
     s_quick.confirm = 0;
     s_quick.blocked = false;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    /* A tile change can precede the end of the snap. A cold inspection
+     * reads 464 sectors and probes the codec. Wait for the first settled
+     * tick. The voice task always re-inspects before acting on a note. */
+    s_check_on_arrival = visible;
+    if (!visible) muse_journal_leave();
+    else tick_journal(&s_quick);
+#else
     if (visible) {
         muse_journal_request(J_CHECK);
         tick_journal(&s_quick);
     } else muse_journal_leave();
+#endif
 }
 
 void muse_notes_tile_tick(void)
 {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    if (s_notes_visible && s_check_on_arrival) {
+        journal_view_t v;
+        muse_journal_view(&v);
+        s_check_on_arrival = false;
+        if (!v.action && !v.ready && muse_journal_valid()) muse_journal_request(J_CHECK);
+    }
+#endif
     if (s_notes_visible) tick_journal(&s_quick);
 }
 #endif

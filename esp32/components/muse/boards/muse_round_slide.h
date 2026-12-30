@@ -27,6 +27,28 @@ static inline void muse_slide_copy(uint16_t *out, const uint16_t *src,
                                    int height, int inset, int first, int n, unsigned turn)
 {
     const int w = MUSE_SLIDE_DIAMETER;
+    /* Pack a 2x2 transpose into two aligned word reads and writes. */
+    if ((turn & 1) && !((height | first | inset | n) & 1) &&
+        !(((uintptr_t)src | (uintptr_t)out) & 3)) {
+        typedef uint32_t word_t __attribute__((may_alias));
+        const int x = turn == 1 ? first + inset : w - first - inset - n;
+        for (int y = 0; y < height; y += 2) {
+            const word_t *r = (const word_t *)(src + y * w + x);
+            word_t *d = (word_t *)(out + (turn == 1 ? height - 2 - y : y));
+            for (int j = 0; j < n / 2; ++j) {
+                uint32_t a = r[j], b = r[j + w / 2];
+                if (turn == 1) {
+                    d[j * height] = (b & 65535) | (a << 16);
+                    d[j * height + height / 2] = (b >> 16) | (a & 0xffff0000u);
+                } else {
+                    int k = (n / 2 - 1 - j) * height;
+                    d[k] = (a >> 16) | (b & 0xffff0000u);
+                    d[k + height / 2] = (a & 65535) | (b << 16);
+                }
+            }
+        }
+        return;
+    }
     if (turn & 1) {
         muse_rotate_piece(out, src, w, height, first + inset, n, turn);
         return;

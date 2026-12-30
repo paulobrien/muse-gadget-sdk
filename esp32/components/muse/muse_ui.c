@@ -3833,7 +3833,7 @@ static void update_chrome(float now)
 #if CONFIG_MUSE_LONG_NOTES
         if (active == s_notes) dot = s_ndots - 3;
         if (s_status && active == s_status) dot = s_ndots - 4;
-        if (active == s_notes) muse_notes_tile_tick();
+        if (active == s_notes && !lv_obj_is_scrolling(s_tv)) muse_notes_tile_tick();
 #endif
         bool bench = muse_home_bench_shown();   /* the "Bench" mark takes their place */
         int shown = dot * 2 + (page && subpage) + (locked ? 16 : 0) + (bench ? 32 : 0);
