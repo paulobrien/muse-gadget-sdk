@@ -110,6 +110,7 @@ esp_err_t muse_qmi8658_read(muse_motion_sample_t *out)
  * The input task owns the I2C device and waits on the same notification as
  * the buttons. The ISR only masks the level and signals that task. */
 #define MOTION_PIN GPIO_NUM_21
+#define MOTION_THRESHOLD_MG 45
 static TaskHandle_t s_owner;
 static atomic_bool s_pending;
 static bool s_verified;
@@ -174,7 +175,7 @@ esp_err_t muse_qmi8658_arm(void)
     ESP_RETURN_ON_ERROR(gpio_intr_disable(MOTION_PIN), "imu", "disable");
     if (!s_verified) {
         /* Prove the route against a weak pull-down before relying on it. */
-        ESP_RETURN_ON_ERROR(configure_wom(70, true), "imu", "test high");
+        ESP_RETURN_ON_ERROR(configure_wom(MOTION_THRESHOLD_MG, true), "imu", "test high");
         /* Let the first sample reach INT1 before checking polarity. */
         vTaskDelay(pdMS_TO_TICKS(55));
         if (!gpio_get_level(MOTION_PIN)) {
@@ -183,7 +184,7 @@ esp_err_t muse_qmi8658_arm(void)
         }
         ESP_RETURN_ON_ERROR(configure_wom(0, false), "imu", "end test");
     }
-    ESP_RETURN_ON_ERROR(configure_wom(70, false), "imu", "arm");
+    ESP_RETURN_ON_ERROR(configure_wom(MOTION_THRESHOLD_MG, false), "imu", "arm");
     vTaskDelay(pdMS_TO_TICKS(5));
     if (gpio_get_level(MOTION_PIN)) {
         ESP_LOGW("imu", "INT1 did not go low");
@@ -206,7 +207,12 @@ esp_err_t muse_qmi8658_check(bool *event)
     uint8_t status;
     ESP_RETURN_ON_ERROR(read_regs(0x2f, &status, 1), "imu", "wake status");
     *event = (status & 4) != 0;
-    return ESP_OK;
+    if (*event) return ESP_OK;
+    /* Data-ready can remain low in WoM. Check that the accelerometer
+     * is still enabled instead of assuming a silent sensor has failed. */
+    uint8_t ctrl;
+    ESP_RETURN_ON_ERROR(read_regs(0x08, &ctrl, 1), "imu", "accelerometer");
+    return (ctrl & 1) ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 esp_err_t muse_qmi8658_disarm(void)

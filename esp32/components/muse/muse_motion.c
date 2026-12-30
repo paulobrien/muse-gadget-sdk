@@ -224,9 +224,11 @@ bool muse_motion_tick(uint32_t now)
             }
             return false;
         }
-        /* Catch slow tilts below the interrupt threshold, a missing
-         * wire or a stopped accelerometer. */
-        if (muse_board->motion_read(&a) != ESP_OK) {
+        /* WoM can suppress data-ready until the host exits that mode.
+         * Use a fresh sample for slow drift only when one is available. */
+        esp_err_t sample = muse_board->motion_read(&a);
+        if (sample == ESP_ERR_NOT_FINISHED) return false;
+        if (sample != ESP_OK) {
             resume_polling(now, 2);
             return false;
         }
