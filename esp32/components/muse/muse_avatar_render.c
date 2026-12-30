@@ -40,6 +40,21 @@ static inline void movie_304(uint16_t *dst,const uint16_t *u,const uint16_t *v,b
     }
 }
 
+/* The 1.8's idle pose scales 192 to 312 (8 to 13). Keep exactly the
+ * same half-pixel phases as the general scaler, including partial rows. */
+static inline void movie_312(uint16_t *dst,const uint16_t *u,const uint16_t *v,bool mix,int groups) {
+    for(;groups>0;--groups,dst+=13,u+=8,v+=8) {
+#define POINT(i) (mix ? average(u[i],v[i]) : u[i])
+#define HALF(i) (mix ? average(average(u[i],u[(i)+1]),average(v[i],v[(i)+1])) : average(u[i],u[(i)+1]))
+        dst[0]=POINT(0); dst[1]=HALF(0); dst[2]=POINT(1); dst[3]=HALF(1);
+        dst[4]=HALF(2); dst[5]=POINT(3); dst[6]=HALF(3); dst[7]=POINT(4);
+        dst[8]=HALF(4); dst[9]=HALF(5); dst[10]=POINT(6); dst[11]=HALF(6);
+        dst[12]=POINT(7);
+#undef HALF
+#undef POINT
+    }
+}
+
 static uint16_t sample(const uint16_t *row,int x,const uint16_t *base,const uint8_t *alpha,uint16_t bg) {
     uint16_t p=row[x];
     if(!alpha)return p;
@@ -102,24 +117,26 @@ bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const ui
              * multiplications and unnecessary neighbor reads on moving frames. */
             bool mix_y=wy>=8 && wy<24;
             if(wy>=24)upper=lower;
-            if(!alpha && source_w==192 && w==304) {
+            if(!alpha && source_w==192 && (w==304 || w==312)) {
                 /* A moving tile usually exposes a prefix or suffix. Keep
                  * the same fast interpolation for all complete groups. */
                 uint16_t part[19], *out=row+start-x0;
                 int offset=start-left, count=stop-start+1;
-                int group=offset/19, skip=offset%19;
+                const int span=w==312?13:19, src=w==312?8:12;
+                void (*scale)(uint16_t *,const uint16_t *,const uint16_t *,bool,int)=w==312?movie_312:movie_304;
+                int group=offset/span, skip=offset%span;
                 if(skip) {
-                    int take=count<19-skip?count:19-skip;
-                    movie_304(part,upper+group*12,lower+group*12,mix_y,1);
+                    int take=count<span-skip?count:span-skip;
+                    scale(part,upper+group*src,lower+group*src,mix_y,1);
                     memcpy(out,part+skip,take*sizeof(*out));
                     out+=take; count-=take; ++group;
                 }
-                int whole=count/19;
-                if(whole) movie_304(out,upper+group*12,lower+group*12,mix_y,whole);
-                if(count%19) {
+                int whole=count/span;
+                if(whole) scale(out,upper+group*src,lower+group*src,mix_y,whole);
+                if(count%span) {
                     group+=whole;
-                    movie_304(part,upper+group*12,lower+group*12,mix_y,1);
-                    memcpy(out+whole*19,part,(count%19)*sizeof(*out));
+                    scale(part,upper+group*src,lower+group*src,mix_y,1);
+                    memcpy(out+whole*span,part,(count%span)*sizeof(*out));
                 }
                 continue;
             }

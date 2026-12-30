@@ -98,12 +98,14 @@ _Static_assert(BSP_LCD_H_RES == SLIDE_W && BSP_LCD_V_RES == SLIDE_SCREEN_H, "1.8
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
 static muse_gpio_button_t s_boot;
+static lv_timer_t *s_input_timer;
 
 /* Only the V2 has the CST820. Its DisAutoSleep byte is volatile. Save
  * the controller's own setting and give it back before display standby.
  * If it already went to sleep, retry on the next successful touch report. */
 #define CST820_DIS_AUTO_SLEEP 0xfe
-static bool s_cst, s_dark, s_retry, s_restore;
+static bool s_cst, s_dark, s_retry;
+static atomic_bool s_restore;
 static atomic_uint s_fast, s_early, s_downs;
 static lv_indev_read_cb_t s_adapter_read;
 static bool s_pressed, s_pending;
@@ -184,8 +186,9 @@ static void touch_read(lv_indev_t *input, lv_indev_data_t *data)
 
 void muse_s3_18_touch_status(void)
 {
-    printf(",\"cst\":%u,\"fast_touch\":%u,\"touch_down\":%u,\"touch_early\":%u",
-           (unsigned)s_cst, atomic_load(&s_fast), atomic_load(&s_downs), atomic_load(&s_early));
+    printf(",\"cst\":%u,\"fast_touch\":%u,\"touch_override\":%u,\"touch_down\":%u,\"touch_early\":%u",
+           (unsigned)s_cst, atomic_load(&s_fast), (unsigned)atomic_load(&s_restore),
+           atomic_load(&s_downs), atomic_load(&s_early));
 }
 
 /* The expander's pins are inputs after power-on, which leaves the panel and
@@ -301,7 +304,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (*touch && s_cst && s_tp->config.int_gpio_num != GPIO_NUM_NC) {
         s_adapter_read = lv_indev_get_read_cb(*touch);
         lv_indev_set_read_cb(*touch, touch_read);
-        lv_timer_set_period(lv_indev_get_read_timer(*touch), 8);
+        s_input_timer = lv_indev_get_read_timer(*touch);
+        lv_timer_set_period(s_input_timer, 8);
         lv_display_add_event_cb(disp, touch_between_strips, LV_EVENT_FLUSH_START, *touch);
     }
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
@@ -337,6 +341,7 @@ static void panel_sleep(bool sleep)
 {
     s_dark = sleep;
     s_pending = false;
+    if (s_input_timer) lv_timer_set_period(s_input_timer, sleep ? LV_DEF_REFR_PERIOD : 8);
     touch_speed(!sleep);
     muse_lcd_bands_run(send_sleep, &sleep);
     vTaskDelay(pdMS_TO_TICKS(120));   /* settle before the next command */
