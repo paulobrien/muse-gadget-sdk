@@ -27,8 +27,8 @@ typedef struct {
 typedef struct {
     bh_curve_t curve;
     bh_point_t previous;
-    uint32_t origin, saved, revision;
-    bool started, persisted, failed;
+    uint32_t origin, saved, transition, revision;
+    bool started, transitioned, pending, failed;
 } bh_log_t;
 
 static inline bool bh_valid(const bh_curve_t *c, size_t size)
@@ -77,11 +77,18 @@ static inline bool bh_sample(bh_log_t *log, uint32_t now, int mv, int pct,
     }
     log->started = true;
     log->previous = p;
-    uint32_t age = now - log->saved;
-    if ((age >= 3600 && (!usb || charging)) ||
-        ((plug || full) && (!log->persisted || age >= 60))) {
+    /* A scheduled checkpoint just before reconnect must not suppress
+     * the last on-battery sample. Debounce actual transitions separately
+     * and commit a deferred transition even if USB is now idle. */
+    log->pending |= plug || full;
+    if (log->pending && (!log->transitioned || now - log->transition >= 60)) {
+        log->transitioned = true;
+        log->pending = false;
+        log->transition = log->saved = now;
+        return true;
+    }
+    if (now - log->saved >= 3600 && (!usb || charging)) {
         log->saved = now;
-        log->persisted = true;
         return true;
     }
     return false;
