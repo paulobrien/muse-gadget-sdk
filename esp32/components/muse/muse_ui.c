@@ -190,7 +190,21 @@ static atomic_uint s_glass_setup, s_glass_pixels, s_glass_flushes, s_glass_drawn
 static unsigned s_glass_pending, s_glass_last, s_glass_start;
 static bool s_glass_sent;
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-static atomic_uint s_slide_lines = 28, s_slide_render, s_slide_blit, s_slide_passes;
+#include "boards/muse_slide_rows.h"
+static slide_rows_t s_rows[SLIDE_GROUPS];
+static atomic_uint s_reused, s_reuse_us;
+static unsigned s_rows_pass;
+static int s_rows_x;
+static bool s_rows_on;
+static void slide_cache_drop(void)
+{
+    for (int i = 0; i < SLIDE_GROUPS; ++i) {
+        heap_caps_free(s_rows[i].pixels);
+        s_rows[i] = (slide_rows_t){0};
+    }
+    s_rows_on = false;
+}
+static atomic_uint s_slide_lines = 76, s_slide_render, s_slide_blit, s_slide_passes;
 static unsigned s_slide_start, s_slide_capacity;
 static lv_draw_buf_t *s_slide_buf;
 #endif
@@ -301,6 +315,7 @@ static void swipe_pause(bool paused)
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
     if (!paused) {
         muse_edge_slide(false);
+        slide_cache_drop();
         if (s_saved_tiles) {
             lv_display_set_tile_cnt(lv_obj_get_display(s_tv), s_saved_tiles);
             s_saved_tiles = 0;
@@ -355,6 +370,13 @@ static void slide_render(lv_event_t *e)
         lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
         if (!buf) return;
         s_slide_start = (unsigned)esp_timer_get_time();
+        ++s_rows_pass;
+        s_rows_x = lv_obj_get_scroll_x(s_tv);
+        s_rows_on = atomic_load(&s_slide_lines) == SLIDE_H && s_notes && s_face &&
+                    s_rows_x > lv_obj_get_x(s_notes) && s_rows_x < lv_obj_get_x(s_face) + SLIDE_W &&
+                    s_rows_x % SLIDE_W && muse_state_mode(NULL) == MUSE_MODE_IDLE &&
+                    !muse_state_asleep() && !muse_passcode_ui_covering() &&
+                    !muse_settings_ui_in_subpage();
         s_slide_buf = buf;
         s_slide_capacity = buf->data_size;
         unsigned cap = 466 * 2 * atomic_load(&s_slide_lines);
@@ -362,6 +384,7 @@ static void slide_render(lv_event_t *e)
     } else if (s_slide_buf) {
         s_slide_buf->data_size = s_slide_capacity;
         s_slide_buf = NULL;
+        s_rows_on = false;
         atomic_fetch_add(&s_slide_render, (unsigned)esp_timer_get_time() - s_slide_start);
         atomic_fetch_add(&s_slide_passes, 1);
     }
@@ -2617,6 +2640,61 @@ static lv_obj_t *s_listen_icon;   /* status line: "Hey Muse" listening is on */
 static int s_shown_listen = -1;   /* 0 hidden, 1 on but paused, 2 listening */
 #endif
 
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+/* Keep the tileview only. Page dots, volume, call indicators, prompts
+ * and the lock screen are separate siblings or layers, painted later.
+ * Use the same task drain as LVGL 9.6 before reading a root draw buffer. */
+static void slide_paint(lv_event_t *e)
+{
+    static lv_layer_t *pending;
+    static slide_rows_t *r;
+    static slide_span_t span;
+    if (!s_rows_on || lv_event_get_target(e) != s_tv) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (!layer || layer->parent || layer->color_format != LV_COLOR_FORMAT_RGB565_SWAPPED) return;
+    const lv_area_t a = layer->buf_area;
+    int h = a.y2 - a.y1 + 1;
+    if (a.x1 || a.x2 != SLIDE_W-1 || a.y1 < 0 || a.y2 >= SLIDE_W || a.y1 % SLIDE_H ||
+        h != LV_MIN(SLIDE_H, SLIDE_W-a.y1) || layer->draw_buf->header.stride != SLIDE_W*2) return;
+    uint16_t *dst = (uint16_t *)layer->draw_buf->data;
+    if (lv_event_get_code(e) == LV_EVENT_DRAW_MAIN_BEGIN) {
+        pending = NULL;
+        const lv_area_t c = layer->_clip_area;
+        if (layer->draw_task_head || c.x1 || c.x2 != a.x2 || c.y1 != a.y1 || c.y2 != a.y2) return;
+        r = &s_rows[a.y1 / SLIDE_H];
+        if (!r->pixels) {
+            size_t bytes = (size_t)h * SLIDE_W * 2;
+            if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < bytes + 288*1024) return;
+            r->pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!r->pixels) return;
+        }
+        span = slide_exposed(r, s_rows_pass, s_rows_x);
+        r->pass = 0;
+        pending = layer;
+        int kept = SLIDE_W - span.count;
+        if (kept) {
+            unsigned start = (unsigned)esp_timer_get_time();
+            slide_move(r->pixels, dst, s_rows_x, h, (slide_span_t){span.x ? 0 : span.count, kept}, 0);
+            layer->_clip_area.x1 = span.x;
+            layer->_clip_area.x2 = span.x + span.count - 1;
+            atomic_fetch_add(&s_reused, h*kept);
+            atomic_fetch_add(&s_reuse_us, (unsigned)esp_timer_get_time() - start);
+        }
+    } else if (pending == layer && r == &s_rows[a.y1 / SLIDE_H]) {
+        pending = NULL;
+        while (layer->draw_task_head) {
+            lv_draw_dispatch_wait_for_request();
+            lv_draw_dispatch();
+        }
+        unsigned start = (unsigned)esp_timer_get_time();
+        slide_move(r->pixels, dst, s_rows_x, h, span, 1);
+        r->pass = s_rows_pass;
+        r->x = s_rows_x;
+        atomic_fetch_add(&s_reuse_us, (unsigned)esp_timer_get_time() - start);
+    }
+}
+#endif
+
 static void build_screen(void)
 {
 #if CONFIG_MUSE_LATIN_FONT
@@ -2680,6 +2758,10 @@ static void build_screen(void)
 #if MUSE_GLASS
         lv_obj_add_event_cb(s_tv, tile_scroll_cb, LV_EVENT_SCROLL_BEGIN, NULL);
         lv_obj_add_event_cb(s_tv, tile_scroll_cb, LV_EVENT_SCROLL, NULL);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        lv_obj_add_event_cb(s_tv, slide_paint, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+        lv_obj_add_event_cb(s_tv, slide_paint, LV_EVENT_DRAW_POST_BEGIN, NULL);
+#endif
 #endif
         face = s_face;
         if (left_pages) {
@@ -5395,6 +5477,7 @@ void muse_ui_glass_status(void)
     printf(",\"lines\":%u,\"passes\":%u,\"render_us\":%u,\"blit_us\":%u",
            atomic_load(&s_slide_lines), atomic_load(&s_slide_passes),
            atomic_load(&s_slide_render), atomic_load(&s_slide_blit));
+    printf(",\"reuse_px\":%u,\"reuse_us\":%u", atomic_load(&s_reused), atomic_load(&s_reuse_us));
 #endif
     muse_edge_status();
     printf("}\n");
