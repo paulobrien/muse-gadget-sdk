@@ -351,6 +351,9 @@ static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_br
 static lv_obj_t *s_text_val, *s_text_sl;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 static lv_obj_t *s_wake_sw;
+#if MUSE_PHRASE_DEMO
+static lv_obj_t *s_film_sw, *s_film_help;
+#endif
 #endif
 
 /* Sleep page. */
@@ -2126,6 +2129,26 @@ static void on_notes_sw(lv_event_t *e)
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Local opt-in, also reflected in the quick menu. */
 #if CONFIG_MUSE_WAKEWORD_STARTS_CALL && CONFIG_MUSE_LONG_NOTES
+#if MUSE_PHRASE_DEMO
+static void on_film_sw(lv_event_t *e)
+{
+    muse_phrase_set_filming(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
+static void sync_film_switch(void)
+{
+    bool on = muse_phrase_filming();
+    const char *blocked = !muse_phrase_trained() ? "Train and practise Hey Molly over USB first." :
+                          muse_wakeword_mode() ? "Switch Hey Muse off first." :
+                          !muse_settings_speaker_on() || !muse_settings_volume() ? "Turn sound on first." :
+                          muse_motion_quiet() ? "Unavailable in quiet mode." : NULL;
+    lv_obj_set_state(s_film_sw, LV_STATE_DISABLED, !on && blocked != NULL);
+    lv_obj_set_state(s_film_sw, LV_STATE_CHECKED, on);
+    set_text(s_film_help, on ? "Return to Home. Hey Molly starts a call. Screen off ends filming." :
+             blocked ? blocked : "Hey Molly starts calls on Home for 15 min, even on battery.");
+}
+#endif
+
 static void on_wake_calls(lv_event_t *e)
 {
     muse_wakeword_set_calls(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -2501,6 +2524,11 @@ static void build_sound_page(lv_obj_t *tile)
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 #if CONFIG_MUSE_LONG_NOTES
+#if MUSE_PHRASE_DEMO
+    s_film_sw = switch_row(list, "Filming mode", muse_phrase_filming(), on_film_sw);
+    s_film_help = note(list, "");
+    sync_film_switch();
+#endif
     row(list, NULL, "Hey Muse", &s_wake_sw, on_wake_sw, NULL);
     set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
 #if CONFIG_MUSE_WAKEWORD_STARTS_CALL
@@ -2534,6 +2562,9 @@ static void tick_sound(void)
     }
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 #if CONFIG_MUSE_LONG_NOTES
+#if MUSE_PHRASE_DEMO
+    sync_film_switch();
+#endif
     set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
 #else
     bool wake_on = muse_wakeword_enabled();   /* also toggled by the menu, serial, wakeword.disable */

@@ -106,7 +106,8 @@ enum { DEMO_OFF, DEMO_TAKE, DEMO_READY, DEMO_TEST, DEMO_PASS, DEMO_LIVE,
 enum { TAKE=1, PRACTICE, ARM, CLEAR, CANCEL, FILM };
 static ph_matcher *s_ph; // wake task owns the arena and all matching
 static int64_t s_expiry;
-static bool s_passed, s_in_call;
+static atomic_bool s_passed;
+static bool s_in_call;
 #endif
 static atomic_uint s_mode;      /* desired listening opt-in */
 /* Disable generation: bumped by every disable. A press carries the value
@@ -526,6 +527,23 @@ static void snapshot_status(void)
 }
 
 #if MUSE_PHRASE_DEMO
+bool muse_phrase_trained(void)
+{
+    return atomic_load(&s_passed);
+}
+
+bool muse_phrase_filming(void)
+{
+    return atomic_load(&s_film);
+}
+
+void muse_phrase_set_filming(bool on)
+{
+    if (!on || (muse_phrase_trained() && !atomic_load(&s_mode))) {
+        atomic_store(&s_command,on ? FILM : CANCEL);
+    }
+}
+
 bool muse_phrase_console(const char *line)
 {
     if (strncmp(line,"molly.",6)) return false;
@@ -534,9 +552,10 @@ bool muse_phrase_console(const char *line)
              !strcmp(cmd,"arm") ? ARM : !strcmp(cmd,"clear") ? CLEAR :
              !strcmp(cmd,"cancel") ? CANCEL : !strcmp(cmd,"film") ? FILM : 0;
     if (op && s_started) atomic_store(&s_command,op);
-    printf("@molly {\"state\":%d,\"count\":%d,\"best\":%d,\"cut\":%d,\"busy\":%d,\"film\":%d}\n",
+    printf("@molly {\"state\":%d,\"count\":%d,\"best\":%d,\"cut\":%d,\"busy\":%d,\"film\":%d,\"trained\":%d}\n",
            s_started ? atomic_load(&s_result) : DEMO_BLOCKED, atomic_load(&s_examples),
-           atomic_load(&s_best),atomic_load(&s_limit),atomic_load(&s_command),atomic_load(&s_film) ? 1 : 0);
+           atomic_load(&s_best),atomic_load(&s_limit),atomic_load(&s_command),atomic_load(&s_film) ? 1 : 0,
+           muse_phrase_trained() ? 1 : 0);
     return true;
 }
 
@@ -546,7 +565,7 @@ static void demo_end(int result)
     atomic_store(&s_film,false);
     if (s_ph) ph_reset(s_ph);
     atomic_store(&s_result,result);
-    s_expiry=esp_timer_get_time()+600000000LL;
+    s_expiry=esp_timer_get_time()+(muse_phrase_trained() ? 1800000000LL : 600000000LL);
     muse_state_nudge();
 }
 
@@ -559,10 +578,9 @@ static void demo_poll(void)
     int result=atomic_load(&s_result);
     bool usb=muse_state_power().usb && !muse_state_on_battery();
     bool film=atomic_load(&s_film);
-    // A deliberate screen-off, lock, mute or departure from home ends filming.
-    // Drop the profile too, so waking the screen cannot silently restart it.
-    if (op==CLEAR || (s_ph && ((!usb && !film) || (!active && now>=s_expiry))) ||
-        (film && (op==CANCEL || now>=s_film_until || !permitted()))) {
+    // Only a rehearsed profile can leave USB. It can be armed again locally
+    // for 30 minutes after use. Disarming never persists an ordinary wake opt-in.
+    if (op==CLEAR || (s_ph && ((!usb && !muse_phrase_trained()) || (!active && now>=s_expiry)))) {
         if (active) atomic_fetch_add(&s_disables,1);
         if (s_ph) { memset(s_ph,0,sizeof(*s_ph)); free(s_ph); s_ph=NULL; }
         s_passed=false;
@@ -573,6 +591,19 @@ static void demo_poll(void)
         return;
     }
     if (film) {
+        if (op==CANCEL || now>=s_film_until || muse_state_asleep() || muse_passcode_locked() ||
+            !muse_settings_speaker_on() || muse_settings_volume()==0 || muse_motion_quiet() ||
+            muse_journal_pending() || atomic_load(&s_mode)) {
+            demo_end(DEMO_READY);
+            return;
+        }
+        // Menus pause the microphone via permitted(). Never stitch a match
+        // across leaving Home or use this mode to hold a Settings page awake.
+        if (!muse_ui_face_active()) {
+            if (now>=s_resume_at) ph_reset(s_ph);
+            s_resume_at=now+FILM_SETTLE_US;
+            return;
+        }
         // Keep the display and the normal listening indicator visible on battery.
         if (now>=s_next_poke) {
             muse_state_poke();
@@ -596,10 +627,12 @@ static void demo_poll(void)
         return;
     }
     if (active) {
-        if (result==DEMO_HIT) {
+        if (!usb || op==CANCEL) {
+            demo_end(DEMO_READY);
+        } else if (result==DEMO_HIT) {
             if (muse_voice_in_call()) s_in_call=true;
             else if (s_in_call || now>=s_expiry) demo_end(DEMO_READY);
-        } else if (op==CANCEL || !permitted() || s_playback || s_ptt_turn || muse_voice_in_call()) {
+        } else if (!permitted() || s_playback || s_ptt_turn || muse_voice_in_call()) {
             demo_end(DEMO_BLOCKED);
         } else if (now>=s_expiry) {
             demo_end(DEMO_MISS);
@@ -607,7 +640,8 @@ static void demo_poll(void)
         return;
     }
     if (!op || op==CANCEL) return;
-    if (!usb || atomic_load(&s_mode) || muse_voice_in_call() || s_playback || s_ptt_turn ||
+    if ((!usb && op!=FILM) || atomic_load(&s_mode) || muse_voice_in_call() ||
+        (s_playback && op!=FILM) || s_ptt_turn ||
         s_applied_enabled || (op!=TAKE && (!s_ph || s_ph->count!=PH_N)) ||
         ((op==ARM || op==FILM) && !s_passed) || (op==TAKE && s_ph && s_ph->count==PH_N)) {
         atomic_store(&s_result,DEMO_BLOCKED);
@@ -630,7 +664,7 @@ static void demo_poll(void)
     s_expiry=now+(op==ARM ? 90000000LL : op==TAKE ? 5000000LL : 12000000LL);
     atomic_store(&s_result,op==TAKE ? DEMO_TAKE : op==PRACTICE ? DEMO_TEST : DEMO_LIVE);
     atomic_store(&s_demo,true);
-    if (!permitted()) { demo_end(DEMO_BLOCKED); return; }
+    if (op!=FILM && !permitted()) { demo_end(DEMO_BLOCKED); return; }
     muse_state_poke();
     muse_state_nudge();
 }
