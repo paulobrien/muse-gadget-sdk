@@ -95,11 +95,15 @@ static bool s_started;
 #if MUSE_PHRASE_DEMO
 #include <stdio.h>
 #include "muse_phrase.h"
-static atomic_bool s_demo;
+static atomic_bool s_demo, s_film;
+// Only the wake task owns these deadlines. No filming state goes to NVS.
+static int64_t s_film_until, s_resume_at, s_next_poke;
+#define FILM_DURATION_US (15LL * 60 * 1000000)
+#define FILM_SETTLE_US 1500000
 static atomic_int s_command, s_result, s_examples, s_best, s_limit;
 enum { DEMO_OFF, DEMO_TAKE, DEMO_READY, DEMO_TEST, DEMO_PASS, DEMO_LIVE,
        DEMO_HIT, DEMO_QUIET, DEMO_LENGTH, DEMO_MISS, DEMO_BLOCKED };
-enum { TAKE=1, PRACTICE, ARM, CLEAR, CANCEL };
+enum { TAKE=1, PRACTICE, ARM, CLEAR, CANCEL, FILM };
 static ph_matcher *s_ph; // wake task owns the arena and all matching
 static int64_t s_expiry;
 static bool s_passed, s_in_call;
@@ -168,8 +172,12 @@ static bool permitted(void)
 #if CONFIG_MUSE_LONG_NOTES
 #if MUSE_PHRASE_DEMO
     if (atomic_load(&s_demo)) {
-        if (!muse_state_power().usb || muse_state_on_battery()) return false;
-        mode = MUSE_WAKE_USB;
+        if (atomic_load(&s_film)) {
+            mode = MUSE_WAKE_SCREEN;
+        } else {
+            if (!muse_state_power().usb || muse_state_on_battery()) return false;
+            mode = MUSE_WAKE_USB;
+        }
     }
 #endif
     if (!mode) return false;
@@ -524,17 +532,18 @@ bool muse_phrase_console(const char *line)
     const char *cmd=line+6;
     int op = !strcmp(cmd,"take") ? TAKE : !strcmp(cmd,"test") ? PRACTICE :
              !strcmp(cmd,"arm") ? ARM : !strcmp(cmd,"clear") ? CLEAR :
-             !strcmp(cmd,"cancel") ? CANCEL : 0;
+             !strcmp(cmd,"cancel") ? CANCEL : !strcmp(cmd,"film") ? FILM : 0;
     if (op && s_started) atomic_store(&s_command,op);
-    printf("@molly {\"state\":%d,\"count\":%d,\"best\":%d,\"cut\":%d,\"busy\":%d}\n",
+    printf("@molly {\"state\":%d,\"count\":%d,\"best\":%d,\"cut\":%d,\"busy\":%d,\"film\":%d}\n",
            s_started ? atomic_load(&s_result) : DEMO_BLOCKED, atomic_load(&s_examples),
-           atomic_load(&s_best),atomic_load(&s_limit),atomic_load(&s_command));
+           atomic_load(&s_best),atomic_load(&s_limit),atomic_load(&s_command),atomic_load(&s_film) ? 1 : 0);
     return true;
 }
 
 static void demo_end(int result)
 {
     atomic_store(&s_demo,false);
+    atomic_store(&s_film,false);
     if (s_ph) ph_reset(s_ph);
     atomic_store(&s_result,result);
     s_expiry=esp_timer_get_time()+600000000LL;
@@ -549,7 +558,11 @@ static void demo_poll(void)
     bool active=atomic_load(&s_demo);
     int result=atomic_load(&s_result);
     bool usb=muse_state_power().usb && !muse_state_on_battery();
-    if (op==CLEAR || (s_ph && (!usb || (!active && now>=s_expiry)))) {
+    bool film=atomic_load(&s_film);
+    // A deliberate screen-off, lock, mute or departure from home ends filming.
+    // Drop the profile too, so waking the screen cannot silently restart it.
+    if (op==CLEAR || (s_ph && ((!usb && !film) || (!active && now>=s_expiry))) ||
+        (film && (op==CANCEL || now>=s_film_until || !permitted()))) {
         if (active) atomic_fetch_add(&s_disables,1);
         if (s_ph) { memset(s_ph,0,sizeof(*s_ph)); free(s_ph); s_ph=NULL; }
         s_passed=false;
@@ -557,6 +570,29 @@ static void demo_poll(void)
         atomic_store(&s_best,0);
         atomic_store(&s_limit,0);
         demo_end(DEMO_OFF);
+        return;
+    }
+    if (film) {
+        // Keep the display and the normal listening indicator visible on battery.
+        if (now>=s_next_poke) {
+            muse_state_poke();
+            s_next_poke=now+2000000;
+        }
+        bool in_call=muse_voice_in_call();
+        if (result==DEMO_HIT) {
+            // Allow time for the queued call to start. A failed connection
+            // must not leave the matcher permanently waiting for a hangup.
+            if (in_call) s_in_call=true;
+            if (in_call || (!s_in_call && now<s_expiry)) return;
+            s_in_call=false;
+            ph_reset(s_ph);
+            s_resume_at=now+FILM_SETTLE_US;
+            atomic_store(&s_result,DEMO_LIVE);
+        }
+        if (in_call || s_playback || s_ptt_turn) {
+            if (now>=s_resume_at) ph_reset(s_ph);
+            s_resume_at=now+FILM_SETTLE_US;
+        }
         return;
     }
     if (active) {
@@ -573,7 +609,7 @@ static void demo_poll(void)
     if (!op || op==CANCEL) return;
     if (!usb || atomic_load(&s_mode) || muse_voice_in_call() || s_playback || s_ptt_turn ||
         s_applied_enabled || (op!=TAKE && (!s_ph || s_ph->count!=PH_N)) ||
-        (op==ARM && !s_passed) || (op==TAKE && s_ph && s_ph->count==PH_N)) {
+        ((op==ARM || op==FILM) && !s_passed) || (op==TAKE && s_ph && s_ph->count==PH_N)) {
         atomic_store(&s_result,DEMO_BLOCKED);
         return;
     }
@@ -585,6 +621,12 @@ static void demo_poll(void)
     ph_reset(s_ph);
     atomic_store(&s_best,1000);
     s_in_call=false;
+    if (op==FILM) {
+        s_film_until=now+FILM_DURATION_US;
+        s_resume_at=now;
+        s_next_poke=now+2000000;
+        atomic_store(&s_film,true);
+    }
     s_expiry=now+(op==ARM ? 90000000LL : op==TAKE ? 5000000LL : 12000000LL);
     atomic_store(&s_result,op==TAKE ? DEMO_TAKE : op==PRACTICE ? DEMO_TEST : DEMO_LIVE);
     atomic_store(&s_demo,true);
@@ -597,6 +639,10 @@ static bool demo_audio(const int16_t *pcm)
 {
     int result=atomic_load(&s_result);
     if (result==DEMO_HIT || !s_ph || atomic_load(&s_command) || !permitted()) return false;
+    if (atomic_load(&s_film)) {
+        int64_t now=esp_timer_get_time();
+        if (now<s_resume_at || now>=s_film_until || muse_voice_in_call() || s_playback || s_ptt_turn) return false;
+    }
     ph_frame f=ph_extract(s_ph,pcm);
     if (result==DEMO_TAKE) {
         s_ph->take[s_ph->pos++]=f;
