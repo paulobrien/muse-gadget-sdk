@@ -72,6 +72,15 @@ esp_err_t muse_qmi8658_enable(i2c_master_bus_handle_t bus, bool enable)
     return write_reg(0x08, 0x21);
 }
 
+static void decode_accel(const uint8_t *data, muse_motion_sample_t *out)
+{
+    int16_t *axes[] = { &out->x, &out->y, &out->z };
+    for (int i = 0; i < 3; i++) {
+        int16_t raw = (int16_t)((uint16_t)data[2*i] | (uint16_t)data[2*i+1] << 8);
+        *axes[i] = (int32_t)raw * 1000 / 16384;
+    }
+}
+
 esp_err_t muse_qmi8658_read(muse_motion_sample_t *out)
 {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
@@ -92,11 +101,7 @@ esp_err_t muse_qmi8658_read(muse_motion_sample_t *out)
     if (err != ESP_OK) return err;
     if (!(status & 1)) return ESP_ERR_NOT_FINISHED;
     if ((err = read_regs(0x35, data, sizeof(data))) != ESP_OK) return err;
-    int16_t *axes[] = { &out->x, &out->y, &out->z };
-    for (int i = 0; i < 3; i++) {
-        int16_t raw = (int16_t)((uint16_t)data[2*i] | (uint16_t)data[2*i+1] << 8);
-        *axes[i] = (int32_t)raw * 1000 / 16384;
-    }
+    decode_accel(data, out);
     return ESP_OK;
 }
 
@@ -124,13 +129,21 @@ static void motion_irq(void *arg)
     portYIELD_FROM_ISR(woken);
 }
 
+#endif
+
+#if MUSE_ROUND_WOM || MUSE_SQUARE_FIFO
+#if MUSE_SQUARE_FIFO
+#define MUSE_CMD_TRIES 6
+#else
+#define MUSE_CMD_TRIES 56
+#endif
 static esp_err_t wait_cmd(bool done)
 {
     /* Allow two 21 Hz cycles. Some revisions acknowledge in STATUS1
      * bit 0 (read to clear) instead of STATUSINT bit 7. Only inspect
-     * STATUS1 while stopped, never while waiting for a pickup. */
+     * STATUS1 during a command, never while armed for a motion IRQ. */
     uint8_t status = 0, legacy = 0;
-    for (int i = 0; i < 56; ++i) {
+    for (int i = 0; i < MUSE_CMD_TRIES; ++i) {
         ESP_RETURN_ON_ERROR(read_regs(0x2d, &status, 1), "imu", "command status");
         if (!!(status & 0x80) == done) return ESP_OK;
         if (done) {
@@ -143,6 +156,48 @@ static esp_err_t wait_cmd(bool done)
     return ESP_ERR_TIMEOUT;
 }
 
+#endif
+
+#if MUSE_SQUARE_FIFO
+/* QMI8658A sections 5.10 and 8. Read complete XYZ samples in one burst.
+ * On any failure the input task resets the IMU before resuming polling. */
+static esp_err_t fifo_command(uint8_t command)
+{
+    ESP_RETURN_ON_ERROR(write_reg(0x0a, command), "imu", "FIFO command");
+    ESP_RETURN_ON_ERROR(wait_cmd(true), "imu", "FIFO done");
+    ESP_RETURN_ON_ERROR(write_reg(0x0a, 0), "imu", "FIFO ack");
+    return wait_cmd(false);
+}
+
+esp_err_t muse_qmi8658_fifo_start(void)
+{
+    ESP_RETURN_ON_ERROR(write_reg(0x08, 0), "imu", "stop");
+    ESP_RETURN_ON_ERROR(write_reg(0x03, 0x0d), "imu", "21 Hz");
+    ESP_RETURN_ON_ERROR(write_reg(0x09, 0x80), "imu", "handshake");
+    ESP_RETURN_ON_ERROR(fifo_command(4), "imu", "reset FIFO");
+    ESP_RETURN_ON_ERROR(write_reg(0x14, 1), "imu", "16 samples, stop on full");
+    return write_reg(0x08, 0x21);
+}
+
+esp_err_t muse_qmi8658_fifo_read(muse_motion_sample_t samples[MUSE_FIFO_MAX], unsigned *count)
+{
+    uint8_t level[2], data[6 * MUSE_FIFO_MAX];
+    *count = 0;
+    ESP_RETURN_ON_ERROR(read_regs(0x15, level, 2), "imu", "FIFO level");
+    const unsigned words = level[0] | ((level[1] & 3u) << 8);
+    if ((level[1] & 0xa0) || words % 3 || words > 3 * MUSE_FIFO_MAX) return ESP_ERR_INVALID_RESPONSE;
+    if (!words) return ESP_ERR_NOT_FINISHED;
+    ESP_RETURN_ON_ERROR(fifo_command(5), "imu", "request FIFO");
+    esp_err_t read = read_regs(0x17, data, 2 * words);
+    ESP_RETURN_ON_ERROR(write_reg(0x14, 1), "imu", "resume FIFO");
+    if (read != ESP_OK) return read;
+    *count = words / 3;
+    for (unsigned i = 0; i < *count; ++i) decode_accel(data + 6 * i, &samples[i]);
+    return ESP_OK;
+}
+#endif
+
+#if MUSE_ROUND_WOM
 /* QMI8658C section 9, plus the Waveshare SensorLib CTRL8 handshake.
  * Retain the normal 21 Hz +/-2 g scale. No data-ready interrupts. */
 static esp_err_t configure_wom(uint8_t threshold, bool initial_high)

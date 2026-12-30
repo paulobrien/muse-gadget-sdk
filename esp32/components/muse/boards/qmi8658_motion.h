@@ -21,6 +21,13 @@
 esp_err_t muse_qmi8658_enable(i2c_master_bus_handle_t bus, bool enable);
 esp_err_t muse_qmi8658_read(muse_motion_sample_t *out);
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
+#define MUSE_SQUARE_FIFO 1
+#define MUSE_FIFO_MAX 10
+esp_err_t muse_qmi8658_fifo_start(void);
+esp_err_t muse_qmi8658_fifo_read(muse_motion_sample_t samples[MUSE_FIFO_MAX], unsigned *count);
+#endif
+
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION
 #define MUSE_ROUND_WOM 1
 esp_err_t muse_qmi8658_arm(void);

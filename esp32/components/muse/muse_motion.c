@@ -16,8 +16,11 @@
 
 #include "muse_motion.h"
 #include "muse_motion_core.h"
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION)
 #include "boards/qmi8658_motion.h"
+#if MUSE_SQUARE_FIFO
+#include "boards/s3_18_motion.h"
+#endif
 #endif
 #include "muse_board.h"
 #include "muse_settings.h"
@@ -126,8 +129,17 @@ static void try_standby(muse_motion_sample_t a, uint32_t now, bool eligible)
 }
 #endif
 
+#if MUSE_SQUARE_FIFO
+static atomic_bool s_fifo;
+static atomic_uint s_batches, s_samples, s_fifo_error;
+static uint32_t s_window, s_received;
+#endif
+
 uint32_t muse_motion_poll_ms(void)
 {
+#if MUSE_SQUARE_FIFO
+    if (atomic_load(&s_fifo) && muse_state_asleep()) return 150;
+#endif
 #if MUSE_ROUND_WOM
     if (atomic_load(&s_armed)) return 1000;
 #endif
@@ -161,6 +173,79 @@ static void failed(esp_err_t err)
     (void)muse_board->motion_enable(false);
     ESP_LOGW("muse_motion", "motion disabled (%s); toggle gestures off/on to retry", esp_err_to_name(err));
 }
+
+static bool classify_sample(muse_motion_sample_t a, uint32_t now)
+{
+    s_last_sample = now;
+    atomic_store(&s_x, a.x);
+    atomic_store(&s_y, a.y);
+    atomic_store(&s_z, a.z);
+#if CONFIG_MUSE_SCREEN_ROTATION
+    atomic_store(&s_edge, muse_stable_edge(&s_tilt, muse_up_edge(a.x, a.y, a.z), now));
+#endif
+    bool wake = muse_motion_update(&s_core, a, now);
+    atomic_store(&s_pose, s_core.pose);
+    atomic_store(&s_quiet, muse_settings_face_down_quiet() && s_core.pose == MUSE_POSE_DOWN);
+    return wake;
+}
+
+#if MUSE_SQUARE_FIFO
+/* The input task owns FIFO and direct sampling. A full sensor reset clears
+ * read mode and the command handshake even after a partially completed read. */
+static void end_batching(unsigned fault)
+{
+    atomic_store(&s_fifo, false);
+    if (fault) {
+        atomic_store(&s_fifo_error, fault);
+        clear_state();
+    }
+    s_polled = false;
+    esp_err_t err = muse_board->motion_enable(true);
+    if (err != ESP_OK) failed(err);
+}
+
+static bool read_batch(uint32_t now)
+{
+    if (now - s_last_poll < muse_motion_poll_ms()) return false;
+    s_last_poll = now;
+    unsigned count;
+    muse_motion_sample_t samples[MUSE_FIFO_MAX];
+    esp_err_t err = muse_qmi8658_fifo_read(samples, &count);
+    uint32_t elapsed = now - s_last_sample;
+    if (err == ESP_ERR_NOT_FINISHED && elapsed < 300) return false;
+    if (err != ESP_OK || elapsed > 500 || elapsed < count) {
+        end_batching(err == ESP_ERR_NOT_FINISHED ? 2 : 3);
+        return false;
+    }
+    atomic_fetch_add(&s_batches, 1);
+    atomic_fetch_add(&s_samples, count);
+    s_received += count;
+    uint32_t window = now - s_window;
+    if (window >= 2000) {
+        /* Fault on a stalled or mismatched ODR even if some reads succeed. */
+        if (s_received * 1000 < 16 * window || s_received * 1000 > 26 * window) {
+            end_batching(4);
+            return false;
+        }
+        s_window = now;
+        s_received = 0;
+    }
+    /* Anchor the newest sample at the poll. Preserve 21 Hz spacing unless
+     * the previous poll was too close. Use elapsed deltas across wrap. */
+    uint32_t span = (count * 1000 + 10) / 21;
+    if (span > elapsed) span = elapsed;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t at = now - ((count - 1 - i) * span + count / 2) / count;
+        if (classify_sample(muse_s3_18_axes(samples[i]), at)) {
+            atomic_fetch_add(&s_wakes, 1);
+            atomic_store(&s_detection_ms, now - s_core.moved_ms);
+            end_batching(0);
+            return true;
+        }
+    }
+    return false;
+}
+#endif
 
 bool muse_motion_tick(uint32_t now)
 {
@@ -240,6 +325,12 @@ bool muse_motion_tick(uint32_t now)
         goto classify;
     }
 #endif
+#if MUSE_SQUARE_FIFO
+    if (atomic_load(&s_fifo)) {
+        if (asleep && lift && wanted && !retry) return read_batch(now);
+        end_batching(0);
+    }
+#endif
     if (wanted != s_requested || retry) {
         s_requested = wanted;
         clear_state();
@@ -268,16 +359,19 @@ classify:
     s_last_poll = now;
     s_polled = true;
 #endif
-    s_last_sample = now;
-    atomic_store(&s_x, a.x);
-    atomic_store(&s_y, a.y);
-    atomic_store(&s_z, a.z);
-#if CONFIG_MUSE_SCREEN_ROTATION
-    atomic_store(&s_edge, muse_stable_edge(&s_tilt, muse_up_edge(a.x, a.y, a.z), now));
+    bool wake = classify_sample(a, now);
+#if MUSE_SQUARE_FIFO
+    if (asleep && lift && !wake && s_core.have_reference && !s_core.moving && !s_core.settling &&
+        !s_core.rising && !s_core.lowering && !s_core.rise_pending && !s_core.rebase && !s_core.bad &&
+        !s_core.woke && !atomic_load(&s_fifo_error)) {
+        if (muse_qmi8658_fifo_start() != ESP_OK) end_batching(1);
+        else {
+            s_window = now;
+            s_received = 0;
+            atomic_store(&s_fifo, true);
+        }
+    }
 #endif
-    bool wake = muse_motion_update(&s_core, a, now);
-    atomic_store(&s_pose, s_core.pose);
-    atomic_store(&s_quiet, muse_settings_face_down_quiet() && s_core.pose == MUSE_POSE_DOWN);
 #if MUSE_ROUND_WOM
     try_standby(a, now, standby && !wake);
 #endif
@@ -307,6 +401,11 @@ void muse_motion_status(void)
     printf(",\"armed\":%s,\"arms\":%u,\"irqs\":%u,\"checks\":%u,\"drift\":%u,\"fallback\":%u",
            atomic_load(&s_armed) ? "true" : "false", atomic_load(&s_arms),
            atomic_load(&s_irqs), atomic_load(&s_checks), atomic_load(&s_drift), atomic_load(&s_fallback));
+#endif
+#if MUSE_SQUARE_FIFO
+    printf(",\"fifo\":%s,\"batches\":%u,\"samples\":%u,\"fifo_error\":%u",
+           atomic_load(&s_fifo) ? "true" : "false", atomic_load(&s_batches),
+           atomic_load(&s_samples), atomic_load(&s_fifo_error));
 #endif
     puts("}");
     fflush(stdout);
