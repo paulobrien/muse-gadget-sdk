@@ -232,10 +232,14 @@ static bool read_batch(uint32_t now)
     }
     /* Anchor the newest sample at the poll. Preserve 21 Hz spacing unless
      * the previous poll was too close. Use elapsed deltas across wrap. */
-    uint32_t span = (count * 1000 + 10) / 21;
-    if (span > elapsed) span = elapsed;
+    /* Four samples span three intervals. Compressing all four into a
+     * 150 ms poll would put successive samples below the 40 ms lift dwell. */
+    unsigned intervals = count - 1;
+    uint32_t span = (intervals * 1000 + 10) / 21;
+    if (span >= elapsed) span = elapsed - 1;
     for (unsigned i = 0; i < count; ++i) {
-        uint32_t at = now - ((count - 1 - i) * span + count / 2) / count;
+        uint32_t at = now;
+        if (intervals) at -= ((intervals - i) * span + intervals / 2) / intervals;
         if (classify_sample(muse_s3_18_axes(samples[i]), at)) {
             atomic_fetch_add(&s_wakes, 1);
             atomic_store(&s_detection_ms, now - s_core.moved_ms);
