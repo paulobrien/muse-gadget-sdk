@@ -212,11 +212,9 @@ static void slide_cache_drop(void)
 }
 static atomic_uint s_slide_lines = SLIDE_H, s_slide_render, s_slide_blit, s_slide_passes;
 static unsigned s_slide_start, s_slide_capacity;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
 static int64_t s_drag_start;
 static atomic_uint s_drag_recognised_us, s_drag_render_us;
 static bool s_drag_first;
-#endif
 static lv_draw_buf_t *s_slide_buf;
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
 #define GLASS_MOVIE 1
@@ -342,13 +340,11 @@ static void tile_scroll_cb(lv_event_t *e)
 {
     if (lv_event_get_target(e) == s_tv &&
         (lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN || lv_obj_is_scrolling(s_tv))) {
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
         if (s_drag_start && lv_indev_active() == s_indev && !atomic_load(&s_swipe_paused)) {
             atomic_store(&s_drag_recognised_us, (unsigned)(esp_timer_get_time() - s_drag_start));
             s_drag_first = true;
             lv_timer_ready(lv_display_get_refr_timer(lv_obj_get_display(s_tv)));
         }
-#endif
         swipe_pause(true);
         /* Only the tileview owns this path. A child list or the volume
          * slider keeps its native motion. Direct drags have no animation. */
@@ -381,12 +377,10 @@ static void slide_render(lv_event_t *e)
         lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
         if (!buf) return;
         s_slide_start = (unsigned)esp_timer_get_time();
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
         if (s_drag_first) {
             atomic_store(&s_drag_render_us, s_slide_start - (unsigned)s_drag_start);
             s_drag_first = false;
         }
-#endif
         ++s_rows_pass;
         s_rows_x = lv_obj_get_scroll_x(s_tv);
         s_rows_on = atomic_load(&s_slide_lines) == SLIDE_H && s_notes && s_face &&
@@ -1196,12 +1190,8 @@ static bool movie_home(void)
  * becomes a hold, a cancelled touch or a lost release cannot freeze Home. */
 static bool drag_pending(void)
 {
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
     return s_drag_start && s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED &&
            esp_timer_get_time() - s_drag_start < 160000 && movie_home();
-#else
-    return false;
-#endif
 }
 
 static void movie_refresh(bool start, unsigned now)
@@ -3431,7 +3421,7 @@ static void swipe_lift(void)
     }
 }
 
-#if GLASS_MOVIE && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if GLASS_MOVIE
 /* Give the pointer a chance to cross the scroll threshold before the
  * next REFR_START can invalidate the entire avatar again. Do not pause
  * LVGL, prevent an explicit redraw or defer a call, menu or active drag. */
@@ -3448,7 +3438,7 @@ static void swipe_tick(lv_timer_t *t)
 {
     (void)t;
     if (s_swipe_indev && lv_indev_get_state(s_swipe_indev) == LV_INDEV_STATE_PRESSED) {
-#if GLASS_MOVIE && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if GLASS_MOVIE
         if (s_swipe_indev == s_indev) prioritise_drag();
 #endif
         swipe_sample();
@@ -3505,7 +3495,7 @@ static void swipe_down(lv_indev_t *indev);
 static void on_any_press(lv_event_t *e)
 {
     s_press_us = esp_timer_get_time();
-#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if MUSE_GLASS
     s_drag_start = lv_event_get_user_data(e) == s_indev && s_swipe_enabled ? s_press_us : 0;
     s_drag_first = false;
 #if GLASS_MOVIE
@@ -3878,7 +3868,7 @@ static void build_overlays(void)
         for (size_t i = 0; i < sizeof(TAPS) / sizeof(TAPS[0]); i++) {
             lv_indev_add_event_cb(s_indev, on_swipe_click, TAPS[i], NULL);
         }
-#if GLASS_MOVIE && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if GLASS_MOVIE
         lv_timer_create(swipe_tick, 8, NULL);
 #else
         lv_timer_create(swipe_tick, LV_DEF_REFR_PERIOD, NULL);   /* a sample per LVGL read while down */
@@ -5591,11 +5581,9 @@ void muse_ui_glass_status(void)
            atomic_load(&s_slide_render), atomic_load(&s_slide_blit));
     printf(",\"reuse_px\":%u,\"reuse_us\":%u", atomic_load(&s_reused), atomic_load(&s_reuse_us));
     muse_edge_status();
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
-    muse_s3_18_touch_status();
+    muse_amoled_touch_status();
     printf(",\"drag_us\":%u,\"drag_render_us\":%u",
            atomic_load(&s_drag_recognised_us), atomic_load(&s_drag_render_us));
-#endif
     printf("}\n");
 #else
     printf("@glass {\"enabled\":false}\n");

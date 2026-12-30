@@ -42,6 +42,10 @@
 #include "freertos/task.h"
 
 #include "muse_audio.h"
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_REALTIME_VOICE
+#include "esp_codec_dev_defaults.h"
+#include "muse_amoled_i2s.h"
+#endif
 #include "muse_board.h"
 #include "muse_lcd_touch_read.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
@@ -98,21 +102,14 @@ _Static_assert(BSP_LCD_H_RES == SLIDE_W && BSP_LCD_V_RES == SLIDE_SCREEN_H, "1.8
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
 static muse_gpio_button_t s_boot;
-static lv_timer_t *s_input_timer;
 
 /* Only the V2 has the CST820. Its DisAutoSleep byte is volatile. Save
  * the controller's own setting and give it back before display standby.
  * If it already went to sleep, retry on the next successful touch report. */
 #define CST820_DIS_AUTO_SLEEP 0xfe
-static bool s_cst, s_dark, s_retry;
+static bool s_cst, s_retry;
 static atomic_bool s_restore;
-static atomic_uint s_fast, s_early, s_downs;
-static lv_indev_read_cb_t s_adapter_read;
-static bool s_pressed, s_pending;
-static lv_point_t s_first;
-static uint32_t s_first_seq;
-static int64_t s_first_us;
-
+static atomic_uint s_fast;
 static void touch_speed(bool awake)
 {
     if (!s_cst) return;
@@ -143,52 +140,18 @@ static void touch_speed(bool awake)
     ESP_LOGW(TAG, "Touch sleep setting unconfirmed");
 }
 
-/* The adapter coalesces interrupts. Sample it between strips while LVGL
- * is drawing, so a fast drag doesn't start halfway across the screen.
- * No IRQ means this only checks a semaphore. Never dispatch UI events
- * inside a flush, or consume a second report before delivering the first. */
-static void touch_between_strips(lv_event_t *event)
+static void retry_touch_speed(void)
 {
-    if (s_dark || s_pressed || s_pending || lv_indev_active()) return;
-    lv_indev_t *input = lv_event_get_user_data(event);
-    lv_indev_data_t sample = {0};
-    uint32_t seq = muse_link_prompt_seq();
-    s_adapter_read(input, &sample);
-    if (sample.state != LV_INDEV_STATE_PRESSED) return;
-    s_first = sample.point;
-    s_first_seq = seq;
-    s_first_us = esp_timer_get_time();
-    s_pending = true;
-    lv_timer_ready(lv_indev_get_read_timer(input));
+    if (s_retry) touch_speed(true);
 }
 
-static void touch_read(lv_indev_t *input, lv_indev_data_t *data)
-{
-    bool pending = s_pending;
-    s_pending = false;
-    if (pending && !s_dark && s_first_seq == muse_link_prompt_seq() &&
-        esp_timer_get_time() - s_first_us < 100000) {
-        data->state = LV_INDEV_STATE_PRESSED;
-        data->point = s_first;
-        data->continue_reading = true;  /* consume the latest move or lift now */
-        atomic_fetch_add(&s_early, 1);
-    } else {
-        s_adapter_read(input, data);
-        if (pending && data->state == LV_INDEV_STATE_PRESSED) lv_indev_wait_release(input);
-    }
-    bool down = data->state == LV_INDEV_STATE_PRESSED;
-    if (down && !s_pressed) {
-        atomic_fetch_add(&s_downs, 1);
-        if (s_retry && !s_dark) touch_speed(true);
-    }
-    s_pressed = down;
-}
+#include "muse_amoled_touch.h"
 
-void muse_s3_18_touch_status(void)
+void muse_amoled_touch_status(void)
 {
-    printf(",\"cst\":%u,\"fast_touch\":%u,\"touch_override\":%u,\"touch_down\":%u,\"touch_early\":%u",
-           (unsigned)s_cst, atomic_load(&s_fast), (unsigned)atomic_load(&s_restore),
-           atomic_load(&s_downs), atomic_load(&s_early));
+    printf(",\"cst\":%u,\"fast_touch\":%u,\"touch_override\":%u",
+           (unsigned)s_cst, atomic_load(&s_fast), (unsigned)atomic_load(&s_restore));
+    touch_counters();
 }
 
 /* The expander's pins are inputs after power-on, which leaves the panel and
@@ -301,13 +264,7 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
     tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
-    if (*touch && s_cst && s_tp->config.int_gpio_num != GPIO_NUM_NC) {
-        s_adapter_read = lv_indev_get_read_cb(*touch);
-        lv_indev_set_read_cb(*touch, touch_read);
-        s_input_timer = lv_indev_get_read_timer(*touch);
-        lv_timer_set_period(s_input_timer, 8);
-        lv_display_add_event_cb(disp, touch_between_strips, LV_EVENT_FLUSH_START, *touch);
-    }
+    if (s_cst) touch_capture(disp, *touch, s_tp, retry_touch_speed);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
@@ -339,9 +296,7 @@ static void send_sleep(void *sleep)
 /* Plain SLPIN/SLPOUT over the QSPI command path. */
 static void panel_sleep(bool sleep)
 {
-    s_dark = sleep;
-    s_pending = false;
-    if (s_input_timer) lv_timer_set_period(s_input_timer, sleep ? LV_DEF_REFR_PERIOD : 8);
+    touch_pause(sleep);
     touch_speed(!sleep);
     muse_lcd_bands_run(send_sleep, &sleep);
     vTaskDelay(pdMS_TO_TICKS(120));   /* settle before the next command */
@@ -357,8 +312,46 @@ static void display_pause(bool pause)
     }
 }
 
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_REALTIME_VOICE
+/* The 1.8 BSP hides its channel handles. Mirror its two ES8311 handles
+ * on our own data interface, retaining the left mic slot and PA settings. */
+static esp_codec_dev_handle_t make_es8311(const audio_codec_data_if_t *data, bool input)
+{
+    audio_codec_i2c_cfg_t bus = {
+        .port = BSP_I2C_NUM, .addr = ES8311_CODEC_DEFAULT_ADDR, .bus_handle = bsp_i2c_get_handle(),
+    };
+    es8311_codec_cfg_t cfg = {
+        .ctrl_if = audio_codec_new_i2c_ctrl(&bus),
+        .gpio_if = audio_codec_new_gpio(),
+        .codec_mode = input ? ESP_CODEC_DEV_WORK_MODE_BOTH : ESP_CODEC_DEV_WORK_MODE_DAC,
+        .pa_pin = BSP_POWER_AMP_IO,
+        .use_mclk = true,
+        .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
+    };
+    if (!cfg.ctrl_if || !cfg.gpio_if) return NULL;
+    esp_codec_dev_cfg_t dev = {
+        .dev_type = input ? ESP_CODEC_DEV_TYPE_IN : ESP_CODEC_DEV_TYPE_IN_OUT,
+        .codec_if = es8311_codec_new(&cfg),
+        .data_if = data,
+    };
+    return dev.codec_if ? esp_codec_dev_new(&dev) : NULL;
+}
+#endif
+
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_REALTIME_VOICE
+    i2s_chan_handle_t tx, rx;
+    ESP_RETURN_ON_ERROR(muse_amoled_i2s(&tx, &rx), TAG, "duplex audio");
+    muse_audio_attach_tx(tx);
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(tx), TAG, "i2s tx on");
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(rx), TAG, "i2s rx on");
+    audio_codec_i2s_cfg_t cfg = { .port = CONFIG_BSP_I2S_NUM, .tx_handle = tx, .rx_handle = rx };
+    const audio_codec_data_if_t *data = audio_codec_new_i2s_data(&cfg);
+    ESP_RETURN_ON_FALSE(data, ESP_FAIL, TAG, "i2s interface");
+    *spk = make_es8311(data, false);
+    *mic = make_es8311(data, true);
+#else
     /* Set up I2S the way muse_audio opens it, instead of the BSP's mono 22 kHz default. */
     const i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
@@ -374,6 +367,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     ESP_RETURN_ON_ERROR(bsp_audio_init(&std_cfg), TAG, "i2s");
     *spk = bsp_audio_codec_speaker_init();
     *mic = bsp_audio_codec_microphone_init();
+#endif
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
@@ -420,7 +414,14 @@ static const muse_board_t s_board = {
     .set_brightness = set_brightness,
     .panel_sleep = panel_sleep,
     .display_pause = display_pause,
+    .panel_writes = muse_lcd_bands_writes,
+    .panel_stack_free = muse_lcd_bands_stack_free,
     .audio_init = audio_init,
+#if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_REALTIME_VOICE
+    .i2s_dma_desc = MUSE_AUDIO_DMA_LIVE_DESC,
+    .i2s_dma_frames = MUSE_AUDIO_DMA_LIVE_FRAMES,
+    .i2s_ready_at_init = true,
+#endif
     .mic_slot = 0,              /* one mic, on the left slot */
     .poll_buttons = poll_buttons,
     .wait_buttons = wait_buttons,

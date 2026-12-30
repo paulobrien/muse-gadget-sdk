@@ -268,8 +268,8 @@ static void fade_movie_edges(uint16_t *pixels,int w,int h) {
             if(v==256 && x==5)x=w-5;
             unsigned u=x<5?side[x]:x>=w-5?side[w-1-x]:256;
             unsigned vertical=v;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-            /* Hands reach the bottom at either side of the round face.
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+            /* Hands reach the bottom at either side of the source frame.
              * Use the short side ramp there, blending across the sleeves
              * into the longer centre fade. No frame-dependent thresholds. */
             if(w>=12 && y>=h-12) {

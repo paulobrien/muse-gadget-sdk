@@ -36,12 +36,15 @@
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
 #include "muse_lcd_touch_read.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#include "muse_amoled_touch.h"
+#endif
 #include "muse_lvgl_hold.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "muse_audio.h"
-#include "muse_audio_dma.h"
+#include "muse_amoled_i2s.h"
 #include "muse_board.h"
 #include "muse_settings.h"
 #include "muse_lcd_bands.h"
@@ -65,7 +68,9 @@ static const char *TAG = "board";
     CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_SCREEN_ROTATION && CONFIG_MUSE_MOTION_GESTURES
 /* Three even-aligned bands cover the 320 px avatar, including the
  * CO5300's two-pixel expansion. Keep DMA chunks and TE checks unchanged. */
-#define DRAW_BUF_LINES 76
+#include "muse_slide_rows.h"
+#define DRAW_BUF_LINES SLIDE_H
+_Static_assert(BSP_LCD_H_RES == SLIDE_W && BSP_LCD_V_RES == SLIDE_SCREEN_H, "1.75C slide geometry");
 _Static_assert(466 * DRAW_BUF_LINES >= 322 * 108, "three avatar bands");
 #else
 #define DRAW_BUF_LINES 32
@@ -85,6 +90,13 @@ _Static_assert(466 * DRAW_BUF_LINES >= 322 * 108, "three avatar bands");
 #define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms */
 #else
 #define PWR_GPIO GPIO_NUM_3    /* high while PWR is held (a BSS138 inverts it) */
+#endif
+
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+void muse_amoled_touch_status(void)
+{
+    touch_counters();
+}
 #endif
 
 static esp_lcd_panel_io_handle_t s_io;
@@ -214,6 +226,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
     tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    touch_capture(disp, *touch, s_tp, NULL);
+#endif
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
@@ -246,6 +261,9 @@ static void send_sleep(void *sleep)
  * enters deep standby, whose wake pulses the reset line shared with touch. */
 static void panel_sleep(bool sleep)
 {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    touch_pause(sleep);
+#endif
     muse_lcd_bands_run(send_sleep, &sleep);
     vTaskDelay(pdMS_TO_TICKS(120));   /* settle before the next command */
 }
@@ -283,25 +301,7 @@ static void display_pause(bool pause)
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
     i2s_chan_handle_t tx, rx;
-    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(CONFIG_BSP_I2S_NUM, I2S_ROLE_MASTER);
-    chan_cfg.auto_clear = true;
-    /* Live reply audio: 30 ms of DMA each way, not ESP-IDF's 90 (muse_audio_dma.h). */
-    chan_cfg.dma_desc_num = MUSE_AUDIO_DMA_LIVE_DESC;
-    chan_cfg.dma_frame_num = MUSE_AUDIO_DMA_LIVE_FRAMES;
-    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &tx, &rx), TAG, "i2s channel");
-    const i2s_std_config_t std_cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
-        .gpio_cfg = {
-            .mclk = BSP_I2S_MCLK,
-            .bclk = BSP_I2S_SCLK,
-            .ws = BSP_I2S_LCLK,
-            .dout = BSP_I2S_DOUT,
-            .din = BSP_I2S_DSIN,
-        },
-    };
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(tx, &std_cfg), TAG, "i2s tx");
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(rx, &std_cfg), TAG, "i2s rx");
+    ESP_RETURN_ON_ERROR(muse_amoled_i2s(&tx, &rx), TAG, "duplex audio");
     muse_audio_attach_tx(tx);   /* a barge-in clears its DMA (muse_audio_tx.h); before enable, or ESP-IDF refuses */
     ESP_RETURN_ON_ERROR(i2s_channel_enable(tx), TAG, "i2s tx on");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(rx), TAG, "i2s rx on");
