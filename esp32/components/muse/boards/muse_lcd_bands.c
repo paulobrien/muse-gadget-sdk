@@ -64,7 +64,7 @@ static bool s_slide;
 static int s_slide_next;
 static unsigned s_slide_last;
 static atomic_uint s_slide_intervals, s_slide_us, s_slide_max;
-static atomic_uint s_slide_bands, s_slide_send, s_slide_hold, s_slide_bytes;
+static atomic_uint s_slide_bands, s_slide_send, s_slide_hold, s_slide_bytes, s_slide_wait;
 
 void muse_edge_slide(bool active)
 {
@@ -79,6 +79,7 @@ static void slide_status(void)
     printf(",\"bands\":%u,\"send_us\":%u,\"te_us\":%u,\"wire_bytes\":%u",
            atomic_load(&s_slide_bands), atomic_load(&s_slide_send),
            atomic_load(&s_slide_hold), atomic_load(&s_slide_bytes));
+    printf(",\"wait_us\":%u", atomic_load(&s_slide_wait));
 }
 #elif PANEL_EDGE
 static void slide_status(void) {}
@@ -587,6 +588,9 @@ static void band_give_up(void)
 
 static void flush_wait(lv_display_t *disp)
 {
+#if ROUND_SLIDE
+    unsigned start = s_slide ? (unsigned)esp_timer_get_time() : 0;
+#endif
     if (!wait_band(disp)) {
         band_give_up();
         uint32_t n = ++s_lost_flushes;
@@ -602,6 +606,9 @@ static void flush_wait(lv_display_t *disp)
                      (unsigned)uxTaskPriorityGet(NULL), (unsigned)n);
         }
     }
+#if ROUND_SLIDE
+    if (s_slide) atomic_fetch_add(&s_slide_wait, (unsigned)esp_timer_get_time() - start);
+#endif
     if (s_redraw) {
         s_redraw = false;
         lv_async_call(redraw_all, NULL);   /* after this refresh: the whole screen once more */

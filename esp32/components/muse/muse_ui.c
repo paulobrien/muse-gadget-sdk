@@ -286,12 +286,21 @@ static void glass_tick(bool timed);
 
 /* LVGL can end the drag before it starts the snap animation. Recheck
  * ownership at frame time, including cancelled drags back to this tile. */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+static unsigned s_saved_tiles;
+#endif
 static void swipe_pause(bool paused)
 {
     if (atomic_load(&s_swipe_paused) == paused) return;
     atomic_store(&s_swipe_paused, paused);
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-    if (!paused) muse_edge_slide(false);
+    if (!paused) {
+        muse_edge_slide(false);
+        if (s_saved_tiles) {
+            lv_display_set_tile_cnt(lv_obj_get_display(s_tv), s_saved_tiles);
+            s_saved_tiles = 0;
+        }
+    }
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_swiping(paused);
@@ -312,8 +321,17 @@ static void tile_scroll_cb(lv_event_t *e)
         /* Only the tileview owns this path. A child list or the volume
          * slider keeps its native motion. Direct drags have no animation. */
         lv_anim_t *snap = lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN ? lv_event_get_scroll_anim(e) : NULL;
-        if (snap) lv_anim_set_duration(snap, lv_anim_speed_clamped(s_w * 2, 140, 220));
-        if (snap || lv_obj_is_scrolling(s_tv)) muse_edge_slide(true);
+        if (snap) lv_anim_set_duration(snap, lv_anim_speed_clamped(s_w * 3, 100, 154));
+        if (snap || lv_obj_is_scrolling(s_tv)) {
+            /* A page strip already fits one draw buffer. Avoid walking
+             * both object trees a second time to split it between workers. */
+            if (!s_saved_tiles) {
+                lv_display_t *disp = lv_obj_get_display(s_tv);
+                s_saved_tiles = lv_display_get_tile_cnt(disp);
+                lv_display_set_tile_cnt(disp, 1);
+            }
+            muse_edge_slide(true);
+        }
 #endif
     }
 }
@@ -2604,7 +2622,14 @@ static void build_screen(void)
         /* Match the avatar's black canvas; the tile's theme background otherwise
          * shows as a different-coloured square around the character. */
         muse_theme_set_style_bg_color(s_face, lv_color_black(), 0);
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        /* Both pages share the opaque black tileview. During a drag its
+         * background already spans the full strip across the page seam. */
+        lv_obj_set_style_bg_opa(s_face, LV_OPA_TRANSP, 0);
+        if (s_notes) lv_obj_set_style_bg_opa(s_notes, LV_OPA_TRANSP, 0);
+#else
         lv_obj_set_style_bg_opa(s_face, LV_OPA_COVER, 0);
+#endif
         s_settings = lv_tileview_add_tile(s_tv, col++, 0, LV_DIR_LEFT);
         s_ndots = col;
         lv_obj_add_event_cb(s_tv, tile_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
