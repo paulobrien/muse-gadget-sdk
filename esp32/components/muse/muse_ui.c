@@ -2050,6 +2050,9 @@ static bool fits_across(int w, int y, int ring_in)
 static int reply_bottom(int w, int ring_in)
 {
     int bottom = s_h / 2 - 28;
+#if MUSE_GLASS
+    if (!muse_board->round) bottom = s_h / 2 - GLASS_RECT_FOOT;
+#endif
     if (muse_board->round) {
         int r = ring_in - 6;
         int chord = w / 2 < r ? (int)sqrtf((float)(r * r - w * w / 4)) : 0;
@@ -2222,21 +2225,34 @@ static void layout_read(int size)
 #if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
 #define FACE_ICONS_TOP 32
 #define FACE_STATE_TOP 49
+#elif MUSE_GLASS && COMPACT_BADGES
+#define FACE_ICONS_TOP GLASS_RECT_SAFE
+#define FACE_STATE_TOP (FACE_ICONS_TOP + 17)
 #else
 #define FACE_ICONS_TOP (20 + s_dy)
 #define FACE_STATE_TOP (40 + s_dy)
 #endif
 
-static void build_answer(lv_obj_t *face, int ring_in)
+static muse_control_pos_t face_speaker_position(int ring_in, int spk_r)
 {
-    int spk_r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
+#if MUSE_GLASS && COMPACT_BADGES
+    (void)ring_in;
+    int centre = GLASS_RECT_SAFE + spk_r;
+    return (muse_control_pos_t){centre - s_w / 2, centre - s_h / 2};
+#else
 #if CONFIG_MUSE_ENHANCED_UI
     const bool mirrored = true;
 #else
     const bool mirrored = false;
 #endif
-    muse_control_pos_t speaker = muse_speaker_position(s_w, s_h, muse_board->round,
-                                                       ring_in, spk_r, mirrored);
+    return muse_speaker_position(s_w, s_h, muse_board->round, ring_in, spk_r, mirrored);
+#endif
+}
+
+static void build_answer(lv_obj_t *face, int ring_in)
+{
+    int spk_r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
+    muse_control_pos_t speaker = face_speaker_position(ring_in, spk_r);
     int spk_x = speaker.x, spk_y = speaker.y;
 #if AMOLED_FACE
     const lv_font_t *font = amoled_reply();
@@ -2837,6 +2853,9 @@ static void build_screen(void)
     if (muse_board->round) {
         cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
     }
+#if MUSE_GLASS && COMPACT_BADGES
+    cap_bottom = s_h / 2 - GLASS_RECT_FOOT;
+#endif
     int cap_top = cap_bottom - cap_h;
     int meter_y = cap_top - 6 - METER_SEG_PX / 2;
 #if MUSE_GLASS
@@ -2844,6 +2863,10 @@ static void build_screen(void)
 #endif
     int art_bottom = meter_y - METER_SEG_PX / 2 - 4;
     s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
+#if MUSE_GLASS && COMPACT_BADGES
+    /* Centre the speaking pose between the status and the lower meter. */
+    s_big_y = 0;
+#endif
     if (s_home) {
         s_big_y = s_hg.muse_y;
     }
@@ -2919,7 +2942,11 @@ static void build_screen(void)
     /* Under the state, which a small screen draws in unscii-8 or, with accented
      * letters, the caption font's 16 px (update_status). */
     int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
-    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 88 : s_small ? 24 + state_h : (AMOLED_FACE ? 68 : 60) + s_dy);
+    int name_y = (AMOLED_FACE ? 68 : 60) + s_dy;
+#if MUSE_GLASS && COMPACT_BADGES
+    name_y = FACE_STATE_TOP + 28;
+#endif
+    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 88 : s_small ? 24 + state_h : name_y);
     if (muse_board->rim_controls) {
         /* Safe chord below the round panel's top, not the full 466 px width. */
         lv_obj_set_size(s_state_lbl, 280, lv_font_get_line_height(&lv_font_unscii_16));
@@ -3615,6 +3642,8 @@ static void build_overlays(void)
     muse_home_geom(s_w, s_h, muse_board->round, muse_board->corner_px, &dg);
 #if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
     dg.dot_cy = s_h - GLASS_INSET - GLASS_ROUND_DEPTH - dg.dot_d / 2 - 8;
+#elif MUSE_GLASS && COMPACT_BADGES
+    dg.dot_cy = s_h - GLASS_RECT_SAFE - (dg.dot_d + 1) / 2;
 #endif
     s_dot_d = dg.dot_d;
     for (int i = 0; i < s_ndots; i++) {
@@ -4550,6 +4579,9 @@ static void update_status(muse_mode_t mode, float now)
             /* Respect both badges even for translated call hints. Keep the
              * upper chord free of text beyond the ring on round screens. */
             int room = COMPACT_BADGES ? 172 : 212;
+#if MUSE_GLASS && COMPACT_BADGES
+            if (s_name_space > 0 && room > s_name_space) room = s_name_space;
+#endif
             lv_point_t size;
             lv_text_get_size(&size, shown, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             if (size.x > room) {
@@ -4729,11 +4761,13 @@ static void update_status(muse_mode_t mode, float now)
      * their space only at rest. Follow the animation target rather than its
      * current position so each transition runs exactly once. */
     int face_y = s_big_y;
-#if AMOLED_FACE && (CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
+#if AMOLED_FACE && (CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175 || (MUSE_GLASS && COMPACT_BADGES))
     if (!s_home && mode == MUSE_MODE_IDLE && !shown[0] && !muse_voice_in_call()) {
 #if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
         /* The caption chord moved up 15 px. Keep the relaxed idle pose. */
         face_y += 31;
+#elif MUSE_GLASS && COMPACT_BADGES
+        face_y += 16;   /* idle has the caption rows free */
 #else
         face_y += 16;
 #endif
@@ -5278,6 +5312,12 @@ static void frame_tick_body(void)
          * locations and the hit area unchanged. 320 * .95 = 304 pixels. */
         transform.zoom_x=950-(int)(bounce*30)-voice;
         transform.zoom_y=950-(int)(bounce*50)-voice-breath;
+#elif MUSE_GLASS && COMPACT_BADGES
+        /* Keep the top of the outfit below the lowered status row. */
+        int zoom = s_to_y > s_big_y ? 975 : 905;
+        transform.zoom_x=zoom-(int)(bounce*15)-voice;
+        if (transform.zoom_x < 900) transform.zoom_x = 900;
+        transform.zoom_y=zoom-(int)(bounce*18)-voice-breath;
 #endif
         if(transform.zoom_y<900)transform.zoom_y=900;
         if (!s_avatar_visible || personal->revision != s_avatar_revision ||
@@ -5503,8 +5543,14 @@ static void orient_hint(lv_obj_t *icon, const muse_button_hint_t *hint, unsigned
 {
     if (!icon) return;
     if (hint->align == LV_ALIGN_RIGHT_MID) {
+        int x = hint->x, y = hint->y;
+#if MUSE_GLASS && COMPACT_BADGES
+        /* Leave room below the expanded touch target in either orientation. */
+        x = -GLASS_RECT_SAFE;
+        y = y < 0 ? -GLASS_RECT_KEY_Y : GLASS_RECT_KEY_Y;
+#endif
         lv_obj_align(icon, turn == 2 ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
-                     turn == 2 ? -hint->x : hint->x, turn == 2 ? -hint->y : hint->y);
+                     turn == 2 ? -x : x, turn == 2 ? -y : y);
     } else {
         int x = hint->x, y = hint->y;
 #if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C

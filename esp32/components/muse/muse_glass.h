@@ -7,6 +7,11 @@
  * in units of 5/8 of a reference pixel. The two surfaces of the lens move independently. */
 enum { GLASS_ROWS = 233, GLASS_INSET = 5, GLASS_DEPTH = 28, GLASS_ROUND_DEPTH = 21,
        GLASS_ANGLES = 1024, GLASS_PIXELS = 11200, GLASS_WAVE = 204, GLASS_HALF = 15 };
+/* 368 x 448. Leave six unlit pixels beyond the inner reflection, even
+ * when the speaker grows. Reserve a separate row for the page dots. */
+enum { GLASS_RECT_SAFE = GLASS_INSET + GLASS_DEPTH + 6,
+       GLASS_RECT_FOOT = GLASS_RECT_SAFE + 14,
+       GLASS_RECT_KEY_Y = 92 };
 typedef enum { GLASS_OFF, GLASS_HOME, GLASS_LISTEN, GLASS_BUSY, GLASS_REPLY,
                GLASS_NOTE, GLASS_SAVED } glass_mode_t;
 typedef struct { uint16_t start, end, offset; } glass_row_t;
