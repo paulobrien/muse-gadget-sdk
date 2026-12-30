@@ -4785,6 +4785,9 @@ void muse_settings_ui_go_home(void)
  * (the bench's tap=set.<name>, the simulator's press=<name>). */
 static lv_obj_t *named(const char *what)
 {
+#if MUSE_PHRASE_DEMO
+    if (!strcmp(what, "filming")) return s_sound && s_current == s_sound ? s_film_sw : NULL;
+#endif
     if (!strcmp(what, "back")) return s_current ? lv_obj_get_user_data(s_current) : NULL;   /* the title's chevron */
     if (!strcmp(what, "about.fw")) return s_about_fw ? lv_obj_get_parent(s_about_fw) : NULL;
     if (!strcmp(what, "developer")) return s_home_dev;
