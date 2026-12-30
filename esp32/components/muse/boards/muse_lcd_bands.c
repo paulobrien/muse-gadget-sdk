@@ -56,7 +56,35 @@ static int s_cols;
 #define PANEL_EDGE 0
 #endif
 
+#if PANEL_EDGE && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+#include "muse_round_slide.h"
+#define ROUND_SLIDE 1
+/* Set and sampled on the LVGL task. The sender only sees the queued copy. */
+static bool s_slide;
+static int s_slide_next;
+static unsigned s_slide_last;
+static atomic_uint s_slide_intervals, s_slide_us, s_slide_max;
+
+void muse_edge_slide(bool active)
+{
+    if (!active) s_slide_next = s_slide_last = 0;
+    s_slide = active;
+}
+
+static void slide_status(void)
+{
+    printf(",\"slide_intervals\":%u,\"slide_us\":%u,\"slide_max_us\":%u",
+           atomic_load(&s_slide_intervals), atomic_load(&s_slide_us), atomic_load(&s_slide_max));
+}
+#elif PANEL_EDGE
+static void slide_status(void) {}
+#endif
+
 typedef struct {
+#if ROUND_SLIDE
+    bool slide, continuation;
+    uint8_t inset;
+#endif
 #if PANEL_EDGE
     unsigned epoch;
 #endif
@@ -356,6 +384,7 @@ void muse_edge_status(void)
            atomic_load(&edge_updates),atomic_load(&edge_time),atomic_load(&edge_slow),
            atomic_load(&edge_max),atomic_load(&edge_missing),atomic_load(&edge_error),
            s_edge?(unsigned)sizeof(*s_edge):0);
+    slide_status();
 }
 
 /* Do not touch LVGL's band counter. Only enter with both DMA buffers
@@ -440,6 +469,31 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
 #if CONFIG_MUSE_SCREEN_ROTATION
     /* A redraw can start while the previous band is still on the wire. */
     b.turn = muse_display_turn();
+#if ROUND_SLIDE
+    if (s_slide && !atomic_load(&edge_epoch) && s_cols == MUSE_SLIDE_DIAMETER &&
+        s_rows == s_cols && x1 == 0 && x2 == s_cols && y1 >= 0 && y2 <= s_rows) {
+        /* Count intervals between successive page frames in the same
+         * gesture. Do not count the idle gap between gestures. */
+        if (y1 == 0) {
+            unsigned now = (unsigned)esp_timer_get_time();
+            if (s_slide_last) {
+                unsigned dt = now - s_slide_last;
+                atomic_fetch_add(&s_slide_intervals, 1);
+                atomic_fetch_add(&s_slide_us, dt);
+                if (dt > atomic_load(&s_slide_max)) atomic_store(&s_slide_max, dt);
+            }
+            s_slide_last = now;
+        }
+        b.slide = true;
+        b.continuation = y1 != 0 && y1 == s_slide_next;
+        s_slide_next = y2 == s_rows ? 0 : y2;
+        b.inset = muse_slide_inset(y1, y2);
+        x1 += b.inset;
+        x2 -= b.inset;
+    } else {
+        s_slide_next = 0;
+    }
+#endif
     muse_rect_t p = muse_panel_window((muse_rect_t){x1,y1,x2,y2}, s_cols, s_rows, b.turn);
     b.x1 = p.x1;
     b.x2 = p.x2;
@@ -926,6 +980,13 @@ static void send_band_pieces(const band_t *b, int *k)
     size_t row = (size_t)(b->x2 - b->x1) * 2;
     s_writes++;
     SEND_AT("holding a band for the scan");
+#if ROUND_SLIDE
+    /* At 90/270 degrees each LVGL strip spans nearly the full scan.
+     * Sync once at the start of the moving page, not once per strip.
+     * Exclude the burst from the normal TE timing estimator. */
+    if (b->continuation) s_band_bytes = 0;
+    else
+#endif
     te_band(b->y1, b->y2, row * (size_t)(b->y2 - b->y1));
     int rows = s_chunk_bytes / row & ~1;
     /* LVGL sends no more until this band is done, so nothing is still
@@ -947,6 +1008,13 @@ static void send_band_pieces(const band_t *b, int *k)
             xSemaphoreGive(s_chunk_free);
             return;
         }
+#if ROUND_SLIDE
+        if (b->inset) {
+            int height = b->turn & 1 ? b->x2 - b->x1 : b->y2 - b->y1;
+            muse_slide_copy((uint16_t *)s_chunk[*k], (const uint16_t *)b->data,
+                            height, b->inset, y - b->y1, h, b->turn);
+        } else
+#endif
 #if CONFIG_MUSE_SCREEN_ROTATION
         if (b->turn) {
             int width = b->x2 - b->x1, height = b->y2 - b->y1;
@@ -977,7 +1045,7 @@ static void send_band_pieces(const band_t *b, int *k)
         }
         SEND_AT("in esp_lcd_panel_draw_bitmap");
 #if PANEL_EDGE && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-        if (b->epoch && b->y2 - b->y1 > rows) {
+        if ((b->epoch || b->slide) && b->y2 - b->y1 > rows) {
             if (round_band_write(b, y, s_chunk[*k], (size_t)h * row) != ESP_OK) {
                 /* No previous piece is in flight after wire_idle. Never
                  * continue a broken window from an uncertain position. */

@@ -290,6 +290,9 @@ static void swipe_pause(bool paused)
 {
     if (atomic_load(&s_swipe_paused) == paused) return;
     atomic_store(&s_swipe_paused, paused);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    if (!paused) muse_edge_slide(false);
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_swiping(paused);
 #endif
@@ -305,6 +308,13 @@ static void tile_scroll_cb(lv_event_t *e)
     if (lv_event_get_target(e) == s_tv &&
         (lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN || lv_obj_is_scrolling(s_tv))) {
         swipe_pause(true);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        /* Only the tileview owns this path. A child list or the volume
+         * slider keeps its native motion. Direct drags have no animation. */
+        lv_anim_t *snap = lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN ? lv_event_get_scroll_anim(e) : NULL;
+        if (snap) lv_anim_set_duration(snap, lv_anim_speed_clamped(s_w * 2, 140, 220));
+        if (snap || lv_obj_is_scrolling(s_tv)) muse_edge_slide(true);
+#endif
     }
 }
 #endif
