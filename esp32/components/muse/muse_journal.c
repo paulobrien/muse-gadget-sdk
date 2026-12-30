@@ -214,9 +214,7 @@ static const char *deliver(work_t *w, journal_view_t *v, bool send)
     /* Only a partially submitted legacy note reaches the WAV sender. */
     if (send && !muse_hatch_ready()) return "Connect Wi-Fi, then send";
     if (!send && !muse_settings_speaker_on()) return "Enable speaker first";
-#ifdef ESP_PLATFORM
     if (!send && muse_motion_quiet()) return "Playback muted by quiet mode";
-#endif
     unsigned part = send ? j->sent : 0;
     unsigned parts = journal_parts(j->frames);
     unsigned from = journal_cut(j, part);
@@ -237,6 +235,9 @@ static const char *deliver(work_t *w, journal_view_t *v, bool send)
             w->used = 44;
         }
         for (; i < end; ++i) {
+            // A quiet transition cancels playback. Lifting the gadget must
+            // never reveal the rest of a note without a fresh Play request.
+            if (!send && muse_motion_quiet()) return "Playback stopped by quiet mode";
             if (!active()) return "Stopped. Note kept";
             if (!(i % J_SECTOR_FRAMES)) {
                 const char *err = journal_store(j, STORE_READ, i/J_SECTOR_FRAMES);
