@@ -3334,7 +3334,7 @@ static void long_call_captions(void)
  * joined. */
 static std::string pages_until_shown(int64_t step_us = 400000)
 {
-    char text[MUSE_VOICE_CALL_PAGE_MAX + 1];
+    char text[241];
     std::string shown, page;
     for (int quiet = 0; quiet < 20;) {
         poll(1, step_us);

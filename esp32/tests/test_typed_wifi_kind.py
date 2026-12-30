@@ -62,6 +62,7 @@ static const char *TAG = "test";
 static bool g_heard_open, g_heard_owe;   /* what the scan list shows under the name */
 static bool g_heard_wpa3;                /* the scan list shows it speaking WPA3 alone */
 static wifi_known_auth_t g_was = WIFI_KNOWN_AUTH_UNKNOWN;   /* the kind it's saved as, if it is */
+static bool g_unknown_saved, g_load_fails;
 static bool g_lookup_fails;   /* the saved networks can't be read to tell */
 static wifi_known_auth_t g_saved = (wifi_known_auth_t)-1;
 static char g_saved_pass[65];
@@ -132,7 +133,7 @@ static __attribute__((unused)) bool wifi_mgr_joins(wifi_known_auth_t auth) {
     return auth == WIFI_KNOWN_AUTH_OPEN || auth == WIFI_KNOWN_AUTH_PSK || auth == WIFI_KNOWN_AUTH_SAE
            || (auth == WIFI_KNOWN_AUTH_OWE && !g_no_owe);
 }
-static void mbedtls_platform_zeroize(void *p, size_t n) { memset(p, 0, n); }
+
 static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
 static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
