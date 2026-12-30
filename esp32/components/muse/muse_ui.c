@@ -476,8 +476,7 @@ static lv_obj_t *s_cover;
 #if CONFIG_MUSE_REPLY_NOTIFY
 static lv_obj_t *s_flash;   /* white veil that blinks when a reply arrives */
 #endif
-#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-#define ROUND_CALL_MIC 1
+#if MUSE_GLASS
 static lv_obj_t *s_call_mic;
 static bool s_call_mic_on;
 #endif
@@ -506,7 +505,7 @@ static void ring_fill(uint8_t *row, int x, int w, int a, int b, bool swapped)
 static void on_flush_start(lv_event_t *e)
 {
     bool ring = muse_mic_ring_on();
-#if ROUND_CALL_MIC
+#if MUSE_GLASS
     if (s_call_mic_on) ring = false;
 #endif
     bool dot = muse_turn_dot_shown() != MUSE_TURN_DOT_OFF;   /* the turn dot: the same way, after the ring */
@@ -3878,12 +3877,12 @@ static void build_overlays(void)
     /* The mic ring (muse_mic_ring.h): painted into every area on its way to
      * the panel, over everything LVGL draws (on_flush_start). */
     lv_display_add_event_cb(lv_display_get_default(), on_flush_start, LV_EVENT_FLUSH_START, NULL);
-#if ROUND_CALL_MIC
+#if MUSE_GLASS
     /* The system layer keeps the recording indicator above the avatar. */
     if (s_glass) {
         s_call_mic = make_mic(lv_layer_sys(), 16);
         color_mic(s_call_mic, MUSE_MIC_RING_RGB);
-        lv_obj_align(s_call_mic, LV_ALIGN_TOP_MID, 44, 33);
+        lv_obj_align(s_call_mic, LV_ALIGN_TOP_MID, COMPACT_BADGES ? 56 : 44, FACE_ICONS_TOP + 1);
         lv_obj_add_flag(s_call_mic, LV_OBJ_FLAG_HIDDEN);
     }
 #endif
@@ -3909,7 +3908,7 @@ static void mic_ring_sync(void)
     uint32_t g = muse_mic_ring_generation();
     if (!s_mic_ring_ready) return;
     bool changed = g != gen;
-#if ROUND_CALL_MIC
+#if MUSE_GLASS
     /* Only a glowing, visible call face can substitute the mic glyph.
      * Recheck on page changes even when the microphone stays open. */
     bool compact = s_call_mic && s_glass && muse_mic_ring_on() && muse_voice_in_call() &&
@@ -4697,7 +4696,7 @@ static void update_status(muse_mode_t mode, float now)
     } else if (presence == MUSE_PRESENCE_APPROVAL) {
         ring = RING_RANGE;
     }
-#if ROUND_CALL_MIC
+#if MUSE_GLASS
     /* Call progress already has the moving light and voice ribbon. */
     if (s_glass && s_avatar_up && muse_voice_in_call() && presence != MUSE_PRESENCE_APPROVAL) {
         ring = 0;
@@ -5773,9 +5772,7 @@ static void frame_tick(lv_timer_t *timer)
 #endif
 #if MUSE_GLASS
     glass_tick(false);
-#if ROUND_CALL_MIC
     mic_ring_sync();
-#endif
 #endif
 }
 
