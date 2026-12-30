@@ -212,6 +212,11 @@ static void slide_cache_drop(void)
 }
 static atomic_uint s_slide_lines = SLIDE_H, s_slide_render, s_slide_blit, s_slide_passes;
 static unsigned s_slide_start, s_slide_capacity;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+static int64_t s_drag_start;
+static atomic_uint s_drag_recognised_us, s_drag_render_us;
+static bool s_drag_first;
+#endif
 static lv_draw_buf_t *s_slide_buf;
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
 #define GLASS_MOVIE 1
@@ -337,6 +342,12 @@ static void tile_scroll_cb(lv_event_t *e)
 {
     if (lv_event_get_target(e) == s_tv &&
         (lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN || lv_obj_is_scrolling(s_tv))) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+        if (s_drag_start && lv_indev_active() == s_indev && !atomic_load(&s_swipe_paused)) {
+            atomic_store(&s_drag_recognised_us, (unsigned)(esp_timer_get_time() - s_drag_start));
+            s_drag_first = true;
+        }
+#endif
         swipe_pause(true);
         /* Only the tileview owns this path. A child list or the volume
          * slider keeps its native motion. Direct drags have no animation. */
@@ -369,6 +380,12 @@ static void slide_render(lv_event_t *e)
         lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
         if (!buf) return;
         s_slide_start = (unsigned)esp_timer_get_time();
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+        if (s_drag_first) {
+            atomic_store(&s_drag_render_us, s_slide_start - (unsigned)s_drag_start);
+            s_drag_first = false;
+        }
+#endif
         ++s_rows_pass;
         s_rows_x = lv_obj_get_scroll_x(s_tv);
         s_rows_on = atomic_load(&s_slide_lines) == SLIDE_H && s_notes && s_face &&
@@ -1171,6 +1188,19 @@ static bool movie_home(void)
     return s_glass && !s_dark && s_glass_visible && s_avatar_visible &&
            s_avatar_transform.filter == MUSE_AVATAR_FAST_SMOOTH &&
            atomic_load(&s_glass_mode) == GLASS_HOME;
+}
+
+/* A movement sample normally follows the press within a few milliseconds.
+ * Don't queue another full avatar redraw in front of it. A press that
+ * becomes a hold, a cancelled touch or a lost release cannot freeze Home. */
+static bool drag_pending(void)
+{
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    return s_drag_start && s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED &&
+           esp_timer_get_time() - s_drag_start < 160000 && movie_home();
+#else
+    return false;
+#endif
 }
 
 static void movie_refresh(bool start, unsigned now)
@@ -3458,6 +3488,10 @@ static void swipe_down(lv_indev_t *indev);
 static void on_any_press(lv_event_t *e)
 {
     s_press_us = esp_timer_get_time();
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    s_drag_start = lv_event_get_user_data(e) == s_indev && s_swipe_enabled ? s_press_us : 0;
+    s_drag_first = false;
+#endif
     /* Every touch starts the swipe tracker on its own pointer (this callback's user data: the panel's or the mirror's),
      * the update card's too: a swipe before the card was on show is that touch's, never this one's (its swiped stays
      * readable only until the next touch-down). */
@@ -5233,6 +5267,9 @@ static void frame_tick_body(void)
         return;
     }
     s_avatar_up = true;
+#if GLASS_MOVIE
+    if (mode == MUSE_MODE_IDLE && drag_pending()) return;
+#endif
     muse_pose_t pose = {
         /* A pending reply keeps its green progress ring, but isn't speech. */
         .mode = mode == MUSE_MODE_SPEAKING && muse_voice_reply_waiting() ? MUSE_MODE_IDLE : mode,
@@ -5368,7 +5405,7 @@ static void mode_watch(lv_timer_t *timer)
         lv_timer_ready(s_frame_timer);
     }
 #if GLASS_MOVIE
-    else if (movie_home()) {
+    else if (movie_home() && !drag_pending()) {
         /* Don't wait another 40 ms after a redraw just missed publication.
          * Reuse the existing 15 ms tick, without accelerating the decoder. */
         const muse_avatar_image_t *next = muse_avatar_motion_acquire();
@@ -5530,6 +5567,11 @@ void muse_ui_glass_status(void)
            atomic_load(&s_slide_render), atomic_load(&s_slide_blit));
     printf(",\"reuse_px\":%u,\"reuse_us\":%u", atomic_load(&s_reused), atomic_load(&s_reuse_us));
     muse_edge_status();
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+    muse_s3_18_touch_status();
+    printf(",\"drag_us\":%u,\"drag_render_us\":%u",
+           atomic_load(&s_drag_recognised_us), atomic_load(&s_drag_render_us));
+#endif
     printf("}\n");
 #else
     printf("@glass {\"enabled\":false}\n");

@@ -34,6 +34,9 @@
 #include "esp_check.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include <stdatomic.h>
+#include <stdio.h>
 #include "esp_lv_adapter.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -45,6 +48,7 @@
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
+#include "muse_press_order.h"
 #if CONFIG_MUSE_MOTION_GESTURES
 #include "qmi8658_motion.h"
 #include "s3_18_motion.h"
@@ -94,6 +98,95 @@ _Static_assert(BSP_LCD_H_RES == SLIDE_W && BSP_LCD_V_RES == SLIDE_SCREEN_H, "1.8
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
 static muse_gpio_button_t s_boot;
+
+/* Only the V2 has the CST820. Its DisAutoSleep byte is volatile. Save
+ * the controller's own setting and give it back before display standby.
+ * If it already went to sleep, retry on the next successful touch report. */
+#define CST820_DIS_AUTO_SLEEP 0xfe
+static bool s_cst, s_dark, s_retry, s_restore;
+static atomic_uint s_fast, s_early, s_downs;
+static lv_indev_read_cb_t s_adapter_read;
+static bool s_pressed, s_pending;
+static lv_point_t s_first;
+static uint32_t s_first_seq;
+static int64_t s_first_us;
+
+static void touch_speed(bool awake)
+{
+    if (!s_cst) return;
+    s_retry = false;
+    if (awake) {
+        uint8_t original = 0xff;
+        if (esp_lcd_panel_io_rx_param(s_tp->io, CST820_DIS_AUTO_SLEEP, &original, 1) != ESP_OK) {
+            s_retry = true;
+            return;
+        }
+        if (original != 0) {
+            atomic_store(&s_fast, original == 1);
+            return;
+        }
+        s_restore = true;
+    } else if (!s_restore) {
+        return;
+    }
+    uint8_t value = awake, check = 0xff;
+    for (int i = 0; i < 2; ++i) {
+        if (esp_lcd_panel_io_tx_param(s_tp->io, CST820_DIS_AUTO_SLEEP, &value, 1) == ESP_OK &&
+            esp_lcd_panel_io_rx_param(s_tp->io, CST820_DIS_AUTO_SLEEP, &check, 1) == ESP_OK && check == value) {
+            s_restore = awake;
+            atomic_store(&s_fast, awake);
+            return;
+        }
+    }
+    ESP_LOGW(TAG, "Touch sleep setting unconfirmed");
+}
+
+/* The adapter coalesces interrupts. Sample it between strips while LVGL
+ * is drawing, so a fast drag doesn't start halfway across the screen.
+ * No IRQ means this only checks a semaphore. Never dispatch UI events
+ * inside a flush, or consume a second report before delivering the first. */
+static void touch_between_strips(lv_event_t *event)
+{
+    if (s_dark || s_pressed || s_pending || lv_indev_active()) return;
+    lv_indev_t *input = lv_event_get_user_data(event);
+    lv_indev_data_t sample = {0};
+    uint32_t seq = muse_link_prompt_seq();
+    s_adapter_read(input, &sample);
+    if (sample.state != LV_INDEV_STATE_PRESSED) return;
+    s_first = sample.point;
+    s_first_seq = seq;
+    s_first_us = esp_timer_get_time();
+    s_pending = true;
+    lv_timer_ready(lv_indev_get_read_timer(input));
+}
+
+static void touch_read(lv_indev_t *input, lv_indev_data_t *data)
+{
+    bool pending = s_pending;
+    s_pending = false;
+    if (pending && !s_dark && s_first_seq == muse_link_prompt_seq() &&
+        esp_timer_get_time() - s_first_us < 100000) {
+        data->state = LV_INDEV_STATE_PRESSED;
+        data->point = s_first;
+        data->continue_reading = true;  /* consume the latest move or lift now */
+        atomic_fetch_add(&s_early, 1);
+    } else {
+        s_adapter_read(input, data);
+        if (pending && data->state == LV_INDEV_STATE_PRESSED) lv_indev_wait_release(input);
+    }
+    bool down = data->state == LV_INDEV_STATE_PRESSED;
+    if (down && !s_pressed) {
+        atomic_fetch_add(&s_downs, 1);
+        if (s_retry && !s_dark) touch_speed(true);
+    }
+    s_pressed = down;
+}
+
+void muse_s3_18_touch_status(void)
+{
+    printf(",\"cst\":%u,\"fast_touch\":%u,\"touch_down\":%u,\"touch_early\":%u",
+           (unsigned)s_cst, atomic_load(&s_fast), atomic_load(&s_downs), atomic_load(&s_early));
+}
 
 /* The expander's pins are inputs after power-on, which leaves the panel and
  * touch out of reset, but a restart of the ESP32 alone doesn't reset them. */
@@ -193,16 +286,24 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (bsp_touch_new(NULL, &s_tp) != ESP_OK) {
         return NULL;
     }
+    s_cst = i2c_master_probe(bsp_i2c_get_handle(), 0x15, 50) == ESP_OK;
+    touch_speed(true);
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_SCREEN_ROTATION
     /* Match the BSP's CST816S/CST820 selection. Direct QSPI windows
      * bypass esp_lcd_panel_set_gap. Keep the normal panel driver on
      * FT3168 (V1) or when we cannot confirm V2. */
-    if (i2c_master_probe(bsp_i2c_get_handle(), 0x15, 50) == ESP_OK)
+    if (s_cst)
         muse_lcd_bands_set_gap(16, 0);
 #endif
     esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
     tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
+    if (*touch && s_cst && s_tp->config.int_gpio_num != GPIO_NUM_NC) {
+        s_adapter_read = lv_indev_get_read_cb(*touch);
+        lv_indev_set_read_cb(*touch, touch_read);
+        lv_timer_set_period(lv_indev_get_read_timer(*touch), 8);
+        lv_display_add_event_cb(disp, touch_between_strips, LV_EVENT_FLUSH_START, *touch);
+    }
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
@@ -234,12 +335,14 @@ static void send_sleep(void *sleep)
 /* Plain SLPIN/SLPOUT over the QSPI command path. */
 static void panel_sleep(bool sleep)
 {
+    s_dark = sleep;
+    s_pending = false;
+    touch_speed(!sleep);
     muse_lcd_bands_run(send_sleep, &sleep);
     vTaskDelay(pdMS_TO_TICKS(120));   /* settle before the next command */
 }
 
-/* Screen off: LVGL stops. The touch controller is left as it is: its reset
- * line is on the expander with the panel's. */
+/* On battery LVGL stops once panel_sleep has restored touch standby. */
 static void display_pause(bool pause)
 {
     if (pause) {

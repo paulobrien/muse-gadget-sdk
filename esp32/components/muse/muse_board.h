@@ -367,6 +367,11 @@ unsigned muse_gpio_button_poll(muse_gpio_button_t *b);
  * state, the calling task is notified (xTaskNotifyGive) or timeout_ms passes. */
 void muse_gpio_buttons_wait(muse_gpio_button_t *const *b, int n, int timeout_ms);
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+/* Aggregate panel counters for the local USB display report. */
+void muse_s3_18_touch_status(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
