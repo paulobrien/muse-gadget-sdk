@@ -196,8 +196,15 @@ static atomic_uint s_reused, s_reuse_us;
 static unsigned s_rows_pass;
 static int s_rows_x;
 static bool s_rows_on;
+static unsigned s_slide_blocked;
+static lv_draw_buf_t *s_redirect;
+static uint8_t *s_original;
+static slide_rows_t *s_last_sent;
+static void slide_block_overlays(void);
 static void slide_cache_drop(void)
 {
+    if (s_last_sent) muse_edge_slide_drain();
+    s_last_sent = NULL;
     for (int i = 0; i < SLIDE_GROUPS; ++i) {
         heap_caps_free(s_rows[i].pixels);
         s_rows[i] = (slide_rows_t){0};
@@ -377,6 +384,7 @@ static void slide_render(lv_event_t *e)
                     s_rows_x % SLIDE_W && muse_state_mode(NULL) == MUSE_MODE_IDLE &&
                     !muse_state_asleep() && !muse_passcode_ui_covering() &&
                     !muse_settings_ui_in_subpage();
+        if (s_rows_on) slide_block_overlays();
         s_slide_buf = buf;
         s_slide_capacity = buf->data_size;
         unsigned cap = 466 * 2 * atomic_load(&s_slide_lines);
@@ -2641,56 +2649,70 @@ static int s_shown_listen = -1;   /* 0 hidden, 1 on but paused, 2 listening */
 #endif
 
 #if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-/* Keep the tileview only. Page dots, volume, call indicators, prompts
- * and the lock screen are separate siblings or layers, painted later.
- * Use the same task drain as LVGL 9.6 before reading a root draw buffer. */
+/* A stationary sibling must never become part of the moving page.
+ * Exclude entire strips touched by overlays, including their margins. */
+static void slide_block_overlays(void)
+{
+    s_slide_blocked = 0;
+    lv_obj_t *roots[] = {lv_screen_active(), lv_layer_top(), lv_layer_sys()};
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned n = lv_obj_get_child_count(roots[i]);
+        for (unsigned j = 0; j < n; ++j) {
+            lv_obj_t *o = lv_obj_get_child(roots[i], j);
+            if (o == s_tv || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) continue;
+            lv_area_t box;
+            lv_obj_get_coords(o, &box);
+            for (int k = 0; k < SLIDE_GROUPS; k++)
+                if (box.y1-8 < (k+1)*SLIDE_H && box.y2+8 >= k*SLIDE_H)
+                    s_slide_blocked |= 1u << k;
+        }
+    }
+}
+
+/* In LVGL 9.6 the tileview starts drawing into a fresh root strip, before
+ * any draw task owns it. Keep the active buffer descriptor in place and
+ * lend it the shifted pixel span until the adapter queues that exact span.
+ * Consecutive flushes cannot borrow the same strip while DMA still reads it. */
 static void slide_paint(lv_event_t *e)
 {
-    static lv_layer_t *pending;
-    static slide_rows_t *r;
-    static slide_span_t span;
-    if (!s_rows_on || lv_event_get_target(e) != s_tv) return;
+    if (!s_rows_on || s_redirect || lv_event_get_target(e) != s_tv) return;
     lv_layer_t *layer = lv_event_get_layer(e);
-    if (!layer || layer->parent || layer->color_format != LV_COLOR_FORMAT_RGB565_SWAPPED) return;
-    const lv_area_t a = layer->buf_area;
+    if (!layer || layer->parent || layer->draw_task_head ||
+        layer->color_format != LV_COLOR_FORMAT_RGB565_SWAPPED) return;
+    const lv_area_t a = layer->buf_area, c = layer->_clip_area;
     int h = a.y2 - a.y1 + 1;
     if (a.x1 || a.x2 != SLIDE_W-1 || a.y1 < 0 || a.y2 >= SLIDE_W || a.y1 % SLIDE_H ||
-        h != LV_MIN(SLIDE_H, SLIDE_W-a.y1) || layer->draw_buf->header.stride != SLIDE_W*2) return;
-    uint16_t *dst = (uint16_t *)layer->draw_buf->data;
-    if (lv_event_get_code(e) == LV_EVENT_DRAW_MAIN_BEGIN) {
-        pending = NULL;
-        const lv_area_t c = layer->_clip_area;
-        if (layer->draw_task_head || c.x1 || c.x2 != a.x2 || c.y1 != a.y1 || c.y2 != a.y2) return;
-        r = &s_rows[a.y1 / SLIDE_H];
-        if (!r->pixels) {
-            size_t bytes = (size_t)h * SLIDE_W * 2;
-            if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < bytes + 288*1024) return;
-            r->pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (!r->pixels) return;
-        }
-        span = slide_exposed(r, s_rows_pass, s_rows_x);
-        r->pass = 0;
-        pending = layer;
-        int kept = SLIDE_W - span.count;
-        if (kept) {
-            unsigned start = (unsigned)esp_timer_get_time();
-            slide_move(r->pixels, dst, s_rows_x, h, (slide_span_t){span.x ? 0 : span.count, kept}, 0);
-            layer->_clip_area.x1 = span.x;
-            layer->_clip_area.x2 = span.x + span.count - 1;
-            atomic_fetch_add(&s_reused, h*kept);
-            atomic_fetch_add(&s_reuse_us, (unsigned)esp_timer_get_time() - start);
-        }
-    } else if (pending == layer && r == &s_rows[a.y1 / SLIDE_H]) {
-        pending = NULL;
-        while (layer->draw_task_head) {
-            lv_draw_dispatch_wait_for_request();
-            lv_draw_dispatch();
-        }
-        unsigned start = (unsigned)esp_timer_get_time();
-        slide_move(r->pixels, dst, s_rows_x, h, span, 1);
-        r->pass = s_rows_pass;
-        r->x = s_rows_x;
-        atomic_fetch_add(&s_reuse_us, (unsigned)esp_timer_get_time() - start);
+        h != LV_MIN(SLIDE_H, SLIDE_W-a.y1) || layer->draw_buf->header.stride != SLIDE_W*2 ||
+        c.x1 || c.x2 != a.x2 || c.y1 != a.y1 || c.y2 != a.y2) return;
+    unsigned k = a.y1 / SLIDE_H;
+    slide_rows_t *r = &s_rows[k];
+    if ((s_slide_blocked & (1u << k)) || r == s_last_sent) return;
+    unsigned start = (unsigned)esp_timer_get_time();
+    if (!r->pixels) {
+        size_t bytes = (size_t)(h + 1) * SLIDE_W * 2;
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < bytes + 288*1024) return;
+        r->pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!r->pixels) return;
+    }
+    slide_span_t span = slide_exposed(r, s_rows_pass, s_rows_x);
+    r->pass = s_rows_pass;
+    r->x = s_rows_x;
+    s_redirect = layer->draw_buf;
+    s_original = s_redirect->data;
+    s_redirect->data = (uint8_t *)(r->pixels + s_rows_x % SLIDE_W);
+    s_last_sent = r;
+    layer->_clip_area.x1 = span.x;
+    layer->_clip_area.x2 = span.x + span.count - 1;
+    atomic_fetch_add(&s_reused, h*(SLIDE_W-span.count));
+    atomic_fetch_add(&s_reuse_us, (unsigned)esp_timer_get_time() - start);
+}
+
+static void slide_submitted(lv_event_t *e)
+{
+    (void)e;
+    if (s_redirect) {
+        s_redirect->data = s_original;
+        s_redirect = NULL;
     }
 }
 #endif
@@ -2760,7 +2782,7 @@ static void build_screen(void)
         lv_obj_add_event_cb(s_tv, tile_scroll_cb, LV_EVENT_SCROLL, NULL);
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
         lv_obj_add_event_cb(s_tv, slide_paint, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
-        lv_obj_add_event_cb(s_tv, slide_paint, LV_EVENT_DRAW_POST_BEGIN, NULL);
+        lv_display_add_event_cb(lv_obj_get_display(s_tv), slide_submitted, LV_EVENT_FLUSH_FINISH, NULL);
 #endif
 #endif
         face = s_face;

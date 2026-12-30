@@ -615,6 +615,15 @@ static void flush_wait(lv_display_t *disp)
     }
 }
 
+#if ROUND_SLIDE
+/* The slide buffers belong to the UI until the same completion or
+ * timeout/revocation barrier that protects LVGL's own two buffers. */
+void muse_edge_slide_drain(void)
+{
+    if (s_band_busy) flush_wait(s_disp);
+}
+#endif
+
 /*
  * The panel reads its memory top to bottom once a refresh, starting as TE
  * falls and taking the period less the blanking (16.2 of 16.8 ms on the
