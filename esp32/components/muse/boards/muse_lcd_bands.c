@@ -64,7 +64,7 @@ static bool s_slide;
 static int s_slide_next;
 static unsigned s_slide_last;
 static atomic_uint s_slide_intervals, s_slide_us, s_slide_max;
-static atomic_uint s_slide_bands, s_slide_send, s_slide_hold, s_slide_bytes, s_slide_wait;
+static atomic_uint s_slide_bands, s_slide_send, s_slide_hold, s_slide_bytes, s_slide_wait, s_slide_copy;
 
 void muse_edge_slide(bool active)
 {
@@ -79,7 +79,7 @@ static void slide_status(void)
     printf(",\"bands\":%u,\"send_us\":%u,\"te_us\":%u,\"wire_bytes\":%u",
            atomic_load(&s_slide_bands), atomic_load(&s_slide_send),
            atomic_load(&s_slide_hold), atomic_load(&s_slide_bytes));
-    printf(",\"wait_us\":%u", atomic_load(&s_slide_wait));
+    printf(",\"wait_us\":%u,\"copy_us\":%u", atomic_load(&s_slide_wait), atomic_load(&s_slide_copy));
 }
 #elif PANEL_EDGE
 static void slide_status(void) {}
@@ -1037,6 +1037,7 @@ static void send_band_pieces(const band_t *b, int *k)
             return;
         }
 #if ROUND_SLIDE
+        unsigned t_copy = b->slide ? (unsigned)esp_timer_get_time() : 0;
         if (b->inset || (b->slide && (b->turn & 1))) {
             int height = b->turn & 1 ? b->x2 - b->x1 : b->y2 - b->y1;
             muse_slide_copy((uint16_t *)s_chunk[*k], (const uint16_t *)b->data,
@@ -1056,6 +1057,9 @@ static void send_band_pieces(const band_t *b, int *k)
             memcpy(s_chunk[*k], b->data + (size_t)(y - b->y1) * row, h * row);
         }
         s_band_copying = false;
+#if ROUND_SLIDE
+        if (b->slide) atomic_fetch_add(&s_slide_copy, (unsigned)esp_timer_get_time() - t_copy);
+#endif
 #if PANEL_EDGE
         if(b->epoch && b->epoch==atomic_load(&edge_epoch)) {
             glass_edge_capture(s_edge,b->epoch,(uint16_t *)s_chunk[*k],b->x1,y,b->x2-b->x1,h);

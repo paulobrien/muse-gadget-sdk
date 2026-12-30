@@ -189,6 +189,11 @@ static atomic_uint s_glass_mode, s_glass_frames, s_glass_us;
 static atomic_uint s_glass_setup, s_glass_pixels, s_glass_flushes, s_glass_drawn, s_glass_slow, s_glass_draw_us;
 static unsigned s_glass_pending, s_glass_last, s_glass_start;
 static bool s_glass_sent;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+static atomic_uint s_slide_lines = 28, s_slide_render, s_slide_blit, s_slide_passes;
+static unsigned s_slide_start, s_slide_capacity;
+static lv_draw_buf_t *s_slide_buf;
+#endif
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
 #define ROUND_MOVIE 1
 static void movie_refresh(bool start, unsigned now);
@@ -336,6 +341,41 @@ static void tile_scroll_cb(lv_event_t *e)
     }
 }
 #endif
+
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+/* LVGL 9.6 derives its strip height from the active buffer at the start
+ * of each invalidated area. Cap its usable space only during a horizontal
+ * refresh. The other buffer is at least as large, even after a swap. */
+static void slide_render(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_RENDER_START) {
+        if (!s_saved_tiles || s_slide_buf) return;
+        lv_display_t *disp = lv_event_get_target(e);
+        if (lv_display_get_render_mode(disp) != LV_DISPLAY_RENDER_MODE_PARTIAL) return;
+        lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
+        if (!buf) return;
+        s_slide_start = (unsigned)esp_timer_get_time();
+        s_slide_buf = buf;
+        s_slide_capacity = buf->data_size;
+        unsigned cap = 466 * 2 * atomic_load(&s_slide_lines);
+        if (cap < buf->data_size) buf->data_size = cap;
+    } else if (s_slide_buf) {
+        s_slide_buf->data_size = s_slide_capacity;
+        s_slide_buf = NULL;
+        atomic_fetch_add(&s_slide_render, (unsigned)esp_timer_get_time() - s_slide_start);
+        atomic_fetch_add(&s_slide_passes, 1);
+    }
+}
+#endif
+
+void muse_ui_slide_lines(unsigned lines)
+{
+#if MUSE_GLASS && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    if (lines >= 16 && lines <= 76 && !(lines & 1)) atomic_store(&s_slide_lines, lines);
+#else
+    (void)lines;
+#endif
+}
 
 static void tile_changed_cb(lv_event_t *e)
 {
@@ -1236,6 +1276,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
 #if ROUND_MOVIE
             if (s_strip_images[i] == s_movie) atomic_store(&s_movie_drawn, true);
+            unsigned started = atomic_load(&s_swipe_paused) ? (unsigned)esp_timer_get_time() : 0;
 #endif
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
             personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,muse_avatar_image_alpha(s_strip_images[i]),dsc->header.w,
@@ -1245,6 +1286,9 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
             personal = muse_avatar_blit_transform(&s_strip_images[i]->data,dsc->header.w,
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+#endif
+#if ROUND_MOVIE
+            if (started) atomic_fetch_add(&s_slide_blit, (unsigned)esp_timer_get_time() - started);
 #endif
             break;
         }
@@ -5347,6 +5391,11 @@ void muse_ui_glass_status(void)
            atomic_load(&s_movie_stalls), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 #endif
     printf(",\"swipes\":%u,\"paused\":%u", atomic_load(&s_swipe_count), (unsigned)atomic_load(&s_swipe_paused));
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    printf(",\"lines\":%u,\"passes\":%u,\"render_us\":%u,\"blit_us\":%u",
+           atomic_load(&s_slide_lines), atomic_load(&s_slide_passes),
+           atomic_load(&s_slide_render), atomic_load(&s_slide_blit));
+#endif
     muse_edge_status();
     printf("}\n");
 #else
@@ -5642,6 +5691,10 @@ esp_err_t muse_ui_start(void)
         muse_edge_init(s_w, s_h, muse_board->round ? s_w / 2 : muse_board->corner_px);
         lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_START, NULL);
         lv_display_add_event_cb(disp, glass_refresh, LV_EVENT_REFR_READY, NULL);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        lv_display_add_event_cb(disp, slide_render, LV_EVENT_RENDER_START, NULL);
+        lv_display_add_event_cb(disp, slide_render, LV_EVENT_RENDER_READY, NULL);
+#endif
         lv_timer_create(glass_timer, 31, NULL);
     }
 #endif
