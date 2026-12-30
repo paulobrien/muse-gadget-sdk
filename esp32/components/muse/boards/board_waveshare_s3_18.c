@@ -426,6 +426,7 @@ static const muse_board_t s_board = {
     .poll_buttons = poll_buttons,
     .wait_buttons = wait_buttons,
     .read_power = muse_pmu_read_power,
+    .charged = MUSE_CHARGED_DONE,   /* AXP2101 termination, independent of gauge percentage */
 #if CONFIG_MUSE_MOTION_GESTURES
     .motion_enable = motion_enable,
     .motion_read = motion_read,
