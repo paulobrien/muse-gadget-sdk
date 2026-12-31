@@ -19,6 +19,7 @@
 #include "sim_platform.h"
 #include "sim_services.h"
 #include "muse_avatar.h"
+#include "muse_battery.h"
 #include "../../components/muse/muse_ui.c"
 
 static muse_avatar_source_t selected;
