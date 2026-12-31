@@ -50,6 +50,7 @@ PRELUDE = r'''
 #define JOB_CLEAR 2u
 #define JOB_BINDING 4u
 #define AVATAR_PEAK (1536*1024)
+#define LOCAL_STILL_EDGE AVATAR_WEBP_MAX_EDGE
 #define AVATAR_WORKSPACE (16u*1024u)
 #define ESP_OK 0
 #define ESP_LOGI(...) ((void)0)

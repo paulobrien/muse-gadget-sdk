@@ -84,6 +84,13 @@ static bool lv_area_is_point_on(const lv_area_t *a, const lv_point_t *p, int r) 
 static bool lv_obj_has_flag(const lv_obj_t *o, int f) { (void)o; (void)f; return false; }
 static bool touch_confirms(void) { return true; }
 static void muse_state_poke(void) {}
+static bool s_dark;
+static bool muse_state_asleep(void) { return false; }
+static bool muse_ui_card_shown(void) { return false; }
+static bool muse_passcode_ui_locked_face(void) { return false; }
+static bool face_shown(void) { return true; }
+static uint32_t muse_options_ui_generation(void) { return 0; }
+static void muse_options_ui_back(uint32_t seq) { (void)seq; assert(false); }
 static bool muse_local_press_prompting(void) { return updating; }
 static void muse_local_press_cancel(const char *why, uint32_t seq) { (void)why; (void)seq; cancels++; }
 static void lv_indev_wait_release(lv_indev_t *i) { (void)i; }
