@@ -226,6 +226,8 @@ idf_component_register(
 if(CONFIG_MUSE_SQUARE_BT_VOICE)
     set_property(SOURCE ota.c community_ota.c link_pairing.c wifi_portal.c
         portal_wire.c portal_server.c config_store.c factory_test.c ble_commands.c
+        net_discovery.c wifi_mgr.c wifi_known.c owner_data.c vm_api.c
+        avatar_sync.c avatar_cloud.c image_fetch.c
         APPEND PROPERTY COMPILE_OPTIONS "-Os")
 endif()
 

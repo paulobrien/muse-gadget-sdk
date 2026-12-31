@@ -429,7 +429,8 @@ idf_component_register(
 # Keep infrequent setup and maintenance paths small on the dual-radio build.
 if(CONFIG_MUSE_SQUARE_BT_VOICE)
     set_property(SOURCE muse_settings_ui.c muse_settings.c muse_options_ui.c
-        muse_keypad.c muse_journal_store.c muse_personal.c
+        muse_keypad.c muse_journal_store.c muse_personal.c muse_options_json.c
+        muse_menu.c muse_link.c
         APPEND PROPERTY COMPILE_OPTIONS "-Os")
 endif()
 
