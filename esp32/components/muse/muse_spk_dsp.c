@@ -143,6 +143,13 @@ bool muse_spk_reply_init(muse_spk_dsp_t *d, unsigned profile)
               .release_ms = 150, .ceil_db = -5, .lim_release_ms = 60 },
             350, 2400, 1.5
         },
+        /* Keep Smooth's EQ and sample ceiling. Catch loud syllables sooner
+         * and recover between them so quiet words stay easier to hear. */
+        [MUSE_REPLY_SMOOTH_PLUS] = {
+            { .thr_db = -26, .ratio = 3.5f, .makeup_db = 17, .attack_ms = 0.25f,
+              .release_ms = 55, .ceil_db = -5, .lim_release_ms = 22 },
+            350, 2400, 1.5
+        },
     };
     muse_spk_dsp_init(d, &presets[profile].dynamics, 16000);
     /* Use the two available sections for a gentle bass cut and a broad

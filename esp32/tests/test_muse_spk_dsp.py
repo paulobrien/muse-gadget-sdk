@@ -70,14 +70,14 @@ class SpkDsp(unittest.TestCase):
         for p in (0, 99):
             self.assertEqual(raw, run(p, raw))
         levels = []
-        for p in (1, 2, 3):
+        for p in (1, 2, 3, 4):
             out = run(p, raw)
             self.assertEqual(len(out), len(raw) + 32)
             self.assertFalse(any(out[:32]))
             self.assertTrue(any(out[-32:]))
             self.assertFalse(any(run(p, [0] * 500)))
             peak = max(map(abs, run(p, tone(3100, 32767))))
-            ceiling = -5 if p == 3 else -2
+            ceiling = -5 if p in (3, 4) else -2
             self.assertLessEqual(peak, round(32768 * 10 ** (ceiling / 20)))
             level = max(map(abs, out[-1000:]))
             levels.append(level)
@@ -92,6 +92,12 @@ class SpkDsp(unittest.TestCase):
                 return max(map(abs, run(p, tone(hz, 300))[-1000:]))
             return steady(3100) / steady(1000)
         self.assertLess(presence(3), 0.85 * presence(2))
+        self.assertAlmostEqual(presence(3), presence(4), delta=0.005)
+        quiet = tone(1000, 300)
+        self.assertGreater(max(run(4, quiet)), 1.2 * max(run(3, quiet)))
+        # After a louder syllable, Smooth+ recovers more of the next quiet word.
+        phrase = tone(1000, 18000) + quiet[:1600]
+        self.assertGreater(max(run(4, phrase)[-320:]), max(run(3, phrase)[-320:]))
 
     def run_h(self, *args):
         return subprocess.run([str(self.exe), *map(str, args)], capture_output=True, text=True, check=True).stdout

@@ -93,7 +93,7 @@ void muse_spk_dsp_init(muse_spk_dsp_t *d, const muse_spk_dsp_cfg_t *c, int rate)
 /* Stored in NVS. Keep existing numbers when adding a profile. */
 enum {
     MUSE_REPLY_ORIGINAL = 0, MUSE_REPLY_CLEAR = 1, MUSE_REPLY_BOOST = 2,
-    MUSE_REPLY_SMOOTH = 3, MUSE_REPLY_COUNT
+    MUSE_REPLY_SMOOTH = 3, MUSE_REPLY_SMOOTH_PLUS = 4, MUSE_REPLY_COUNT
 };
 #define MUSE_REPLY_DEFAULT MUSE_REPLY_BOOST
 bool muse_spk_reply_init(muse_spk_dsp_t *d, unsigned profile);
