@@ -2502,16 +2502,16 @@ static void build_sound_page(lv_obj_t *tile)
         /* Muted shows here too, before the
          * switch, for as long as it lasts: the top row's glyph at its size
          * on the home layout, else the font's mute symbol. */
-        lv_obj_t *row = lv_obj_get_parent(s_spk_sw);
+        lv_obj_t *speaker_row = lv_obj_get_parent(s_spk_sw);
         int ink_h = muse_home_top_h();
         const lv_image_dsc_t *ink = ink_h ? muse_icon_ink(MUSE_ICON_VOLUME_OFF, ink_h) : NULL;
         if (ink) {
-            s_spk_mute = lv_image_create(row);
+            s_spk_mute = lv_image_create(speaker_row);
             lv_image_set_src(s_spk_mute, ink);
             muse_theme_set_style_image_recolor(s_spk_mute, lv_color_hex(COLOR_TEXT), 0);
             lv_obj_set_style_image_recolor_opa(s_spk_mute, LV_OPA_COVER, 0);
         } else {
-            s_spk_mute = label(row, &lv_font_montserrat_20, COLOR_TEXT, LV_SYMBOL_MUTE);
+            s_spk_mute = label(speaker_row, &lv_font_montserrat_20, COLOR_TEXT, LV_SYMBOL_MUTE);
         }
         lv_obj_remove_flag(s_spk_mute, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_move_to_index(s_spk_mute, lv_obj_get_index(s_spk_sw));
