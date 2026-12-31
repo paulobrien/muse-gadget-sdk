@@ -15,6 +15,11 @@
  */
 
 #include "muse_pmu.h"
+#include "muse_gauge.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+static bool s_round_limited;
+bool muse_round_limited(void) { return s_round_limited; }
+#endif
 #include "muse_press_order.h"
 
 #include "esp_check.h"
@@ -150,6 +155,10 @@ esp_err_t muse_pmu_init(i2c_master_bus_handle_t bus, bool key_irqs)
 
     battery_reading_on();
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    /* Cache the actual target once. Never change any charger register. */
+    s_round_limited = rd(0x64, &v) == ESP_OK && (v & 7) == 2;
+#endif
     uint8_t common = 0, en = 0, off = 0;
     rd(REG_COMMON_CFG, &common);
     rd(REG_PWROFF_EN, &en);

@@ -52,6 +52,7 @@
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
 #include "muse_settings.h"
+#include "muse_gauge.h"
 #if CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_SCREEN_ROTATION
 #include "muse_clock.h"
 #include "muse_daily.h"
@@ -3227,8 +3228,13 @@ static void draw_curve(lv_event_t *e)
 
 static void tick_curve(const muse_power_t *power)
 {
-    set_text(s_phase, !power->usb ? "On battery" : power->charge_done ? "Full" :
-             power->charging ? "Charging" : "USB idle");
+    const char *phase = !power->usb ? "On battery" : power->charge_done ? "Full" :
+                        power->charging ? "Charging" : "USB idle";
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    if (muse_round_limited() && power->usb && !power->charge_done && power->charging &&
+        power->battery_pct >= 94 && power->battery_mv >= 4080) phase = "Near limit";
+#endif
+    set_text(s_phase, phase);
     if (!s_curve) {
         s_curve = heap_caps_calloc(1, sizeof(*s_curve), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!s_curve) return;
@@ -3271,6 +3277,13 @@ static void on_battery_reset(lv_event_t *e)
     s_batt_shown_us = 0;   /* show it now */
 }
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+static void on_relative_charge(lv_event_t *e)
+{
+    muse_settings_set_relative_charge(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+#endif
+
 static void build_battery_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
@@ -3280,6 +3293,12 @@ static void build_battery_page(lv_obj_t *tile)
     s_batt_level = info_row(list, "Battery");
 #if MUSE_POWER_HISTORY
     s_phase = info_row(list, "Supply");
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    if (muse_round_limited()) {
+        switch_row(list, "Scale to limit", muse_settings_relative_charge(), on_relative_charge);
+        note(list, "The 4.10 V target usually reads 95%. Scaling shows this as 100% on Home. The lightning bolt means charging continues. This page and history use the raw gauge.");
+    }
+#endif
     s_curve_version = 0;
     s_span = note(list, "Battery history");
     for (int i = 0; i < 2; i++) {
@@ -4503,6 +4522,9 @@ static void tick_home(void)
     if (p.battery_pct < 0) {
         strlcpy(buf, "USB", sizeof(buf));
     } else {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        p.battery_pct = muse_gauge_display(p.battery_pct, muse_round_limited(), muse_settings_relative_charge());
+#endif
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
     }
     set_text(s_home_battery, buf);

@@ -101,6 +101,7 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #endif
 #endif
 #include "muse_settings.h"
+#include "muse_gauge.h"
 #include "muse_settings_ui.h"
 #include "muse_vol_show.h"
 #include "muse_ring_clip.h"
@@ -4516,6 +4517,9 @@ static void update_power(float now)
     char buf[32];
 #if CONFIG_MUSE_ENHANCED_UI
     if (s_charge_icon) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+        p.battery_pct = muse_gauge_display(p.battery_pct, muse_round_limited(), muse_settings_relative_charge());
+#endif
         if (p.battery_pct < 0) strlcpy(buf, p.usb ? "USB" : "--", sizeof(buf));
         else snprintf(buf, sizeof(buf), "%d%%", p.battery_pct);
         if (strcmp(buf, lv_label_get_text(s_power_lbl)) != 0) {

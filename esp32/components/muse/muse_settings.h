@@ -121,6 +121,10 @@ void muse_settings_set_token_observer(void (*cb)(bool stored));
 bool muse_settings_auto_check(void);
 void muse_settings_set_auto_check(bool on);
 #endif
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+bool muse_settings_relative_charge(void);
+void muse_settings_set_relative_charge(bool relative);
+#endif
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */
 int muse_settings_mic_gain(void);       /* dB, 0..MUSE_MIC_GAIN_MAX */

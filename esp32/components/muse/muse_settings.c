@@ -39,6 +39,9 @@
 static const char *TAG = "muse_settings";
 
 #define NS MUSE_SETTINGS_NS
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+static atomic_bool s_relative_charge = false;
+#endif
 #define DEFAULT_HOST "hatch.metaaivm.com"
 #define TEXT_SIZE_KEY "text_sz5"     /* MUSE_TEXT_*; "text_size" had three */
 #define TEXT_SIZE_UNSET 0xff
@@ -245,6 +248,9 @@ esp_err_t muse_settings_init(void)
     }
     atomic_store(&s_reply_sound, b);
 #endif
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    if (nvs_get_u8(s_nvs, "rel_charge", &b) == ESP_OK) atomic_store(&s_relative_charge, b == 1);
+#endif
     load_u8("volume", &s.volume);
     if (nvs_get_u8(s_nvs, "speaker", &b) == ESP_OK) {
         s.speaker_on = b;
@@ -391,6 +397,14 @@ int muse_settings_volume(void) { return s.volume; }
 bool muse_settings_speaker_on(void) { return s.speaker_on; }
 int muse_settings_mic_gain(void) { return s.mic_gain; }
 int muse_settings_brightness(void) { return s.brightness; }
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+bool muse_settings_relative_charge(void) { return atomic_load(&s_relative_charge); }
+void muse_settings_set_relative_charge(bool relative)
+{
+    atomic_store(&s_relative_charge, relative);
+    save_u8("rel_charge", relative);
+}
+#endif
 int muse_settings_sleep_s(void) { return s.sleep_s; }
 bool muse_settings_sleep_when_charged(void) { return s.sleep_charged; }
 muse_talk_mode_t muse_settings_talk_mode(void) { return (muse_talk_mode_t)s.talk; }
