@@ -99,7 +99,7 @@ static const char *capture(work_t *w, journal_view_t *v)
     v->message = "Recording";
     publish(v);
     muse_mic_ring_set(true);
-    while (j->frames < J_MAX && active()) {
+    while (j->frames < j->capacity && active()) {
         if (muse_audio_read(w->samples, 320) != ESP_OK ||
             mg_opus_encode_note(&w->codec.enc, w->samples, j->packets[j->frames % J_SECTOR_FRAMES]) != J_PACKET) {
             err = "Mic or codec stopped";
@@ -135,7 +135,7 @@ static const char *capture(work_t *w, journal_view_t *v)
     if (e) return e;
     if (err) return err;
     atomic_fetch_add(&saves, 1);
-    return j->frames == J_MAX ? "Full. Saved on device" : "Saved on device";
+    return j->frames == j->capacity ? "Full. Saved on device" : "Saved on device";
 }
 
 /* Keep Base64 triples intact between chunks. Only the last body chunk
@@ -174,8 +174,8 @@ static const char *send_ogg(work_t *w, journal_view_t *v)
     if (!active()) return "Stopped. Note kept";
     v->message = "Sending";
     publish(v);
-    size_t n = journal_head(w->body, sizeof(w->body), muse_chat_node_id(),
-                            j->session, j->name, 1, 1, true);
+    size_t n = journal_head_with_text(w->body, sizeof(w->body), muse_chat_node_id(),
+                            j->session, j->name, 1, 1, true, j->instructions);
     if (!n || !muse_journal_chunk(w->body, n, j->session, false)) return "Cannot reach Muse";
 
     uint32_t serial = (uint32_t)strtoul(j->name, NULL, 16);
@@ -228,8 +228,8 @@ static const char *deliver(work_t *w, journal_view_t *v, bool send)
         unsigned end = journal_cut(j, part + 1);
         if (send) {
             if (!active()) return "Stopped. Note kept";
-            size_t len = journal_head(w->body, sizeof(w->body), muse_chat_node_id(),
-                                      j->session, j->name, part+1, parts, false);
+            size_t len = journal_head_with_text(w->body, sizeof(w->body), muse_chat_node_id(),
+                                      j->session, j->name, part+1, parts, false, j->instructions);
             if (!len || !muse_journal_chunk(w->body, len, j->session, false)) return "Cannot reach Muse";
             journal_wav(w->raw, end - from);
             w->used = 44;
@@ -289,10 +289,15 @@ static const char *probe(work_t *w, journal_view_t *v)
 }
 #endif
 
-static const char *inspect_note(work_t *w, journal_view_t *v)
+static const char *inspect_note(work_t *w, journal_view_t *v, unsigned action)
 {
     journal_store_t *j = &w->note;
-    const char *err = journal_store(j, STORE_CHECK, 0);
+    j->slot = v->slot;
+    const char *err = journal_store(j, STORE_CHECK, action);
+    v->slot = j->slot;
+    v->count = j->count;
+    v->ordinal = j->ordinal;
+    v->capacity = j->capacity;
 #ifdef ESP_PLATFORM
     if (!err && v->action == J_CHECK && !j->frames && !j->recovered) err = probe(w, v);
 #endif
@@ -311,12 +316,14 @@ static const char *inspect_note(work_t *w, journal_view_t *v)
 void muse_journal_run(void)
 {
     journal_action_t a = atomic_load(&job);
-    journal_view_t v = { .action = a };
+    journal_view_t prior;
+    muse_journal_view(&prior);
+    journal_view_t v = { .action = a, .slot = prior.slot };
     const char *msg = "Pair Muse first";
     work_t *w = NULL;
     if (active() && muse_link_token_stored()) {
         w = heap_caps_calloc(1, sizeof(*w), MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
-        msg = w ? inspect_note(w, &v) : "Low memory";
+        msg = w ? inspect_note(w, &v, a) : "Low memory";
         if (!msg && active()) {
             if (a == J_RECORD && !v.frames && !v.recovered) msg = capture(w, &v);
             if (a == J_DELETE && (v.frames || v.recovered)) {
@@ -329,10 +336,10 @@ void muse_journal_run(void)
                 if (a == J_SEND) muse_journal_abort();
                 else muse_audio_write_end();
             }
-            if (a != J_CHECK && a != J_PLAY && muse_journal_valid()) {
+            if (a != J_CHECK && a != J_NEXT && a != J_PLAY && muse_journal_valid()) {
                 journal_store_close();
                 memset(&w->note, 0, sizeof(w->note));
-                const char *e = inspect_note(w, &v);
+                const char *e = inspect_note(w, &v, J_CHECK);
                 if (e) msg = e;
             }
         }

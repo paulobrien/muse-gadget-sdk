@@ -5541,7 +5541,7 @@ static void glass_tick(bool timed)
     if (!dark && muse_glass_wave(g->mode) && (mode != g->mode || wave_y != g->wave_y))
         glass_wave_dirty(g->wave_y);
     muse_outfit_t pair = {0};
-    if (muse_theme_mode() == MUSE_THEME_AUTO) pair = muse_theme_outfit();
+    if (muse_theme_mode() != MUSE_THEME_DARK) pair = muse_theme_outfit();
     bool panel = muse_edge_mode(mode, level, pair.main, pair.second);
     g->ribbon_only = panel && muse_glass_wave(mode);
     if (panel) {

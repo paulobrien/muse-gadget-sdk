@@ -351,9 +351,6 @@ static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_br
 static lv_obj_t *s_text_val, *s_text_sl;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 static lv_obj_t *s_wake_sw;
-#if MUSE_PHRASE_DEMO
-static lv_obj_t *s_film_sw, *s_film_help;
-#endif
 #endif
 
 /* Sleep page. */
@@ -2148,25 +2145,6 @@ static void on_notes_sw(lv_event_t *e)
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Local opt-in, also reflected in the quick menu. */
 #if CONFIG_MUSE_WAKEWORD_STARTS_CALL && CONFIG_MUSE_LONG_NOTES
-#if MUSE_PHRASE_DEMO
-static void on_film_sw(lv_event_t *e)
-{
-    muse_phrase_set_filming(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
-}
-
-static void sync_film_switch(void)
-{
-    bool on = muse_phrase_filming();
-    const char *blocked = !muse_phrase_trained() ? "Train and practise Hey Molly over USB first." :
-                          muse_wakeword_mode() ? "Switch Hey Muse off first." :
-                          !muse_settings_speaker_on() || !muse_settings_volume() ? "Turn sound on first." :
-                          muse_motion_quiet() ? "Unavailable in quiet mode." : NULL;
-    lv_obj_set_state(s_film_sw, LV_STATE_DISABLED, !on && blocked != NULL);
-    lv_obj_set_state(s_film_sw, LV_STATE_CHECKED, on);
-    set_text(s_film_help, on ? "Return to Home. Hey Molly starts a call. Screen off ends filming." :
-             blocked ? blocked : "Hey Molly starts calls on Home for 15 min, even on battery.");
-}
-#endif
 
 static void on_wake_calls(lv_event_t *e)
 {
@@ -2271,7 +2249,7 @@ static void on_greeting(lv_event_t *e) {
 #if CONFIG_MUSE_LONG_NOTES
 typedef struct {
     lv_obj_t *status, *main, *label, *play, *delete_btn, *delete_text;
-    lv_obj_t *timer, *hint, *fill;
+    lv_obj_t *timer, *hint, *fill, *more, *next;
     journal_action_t confirm;
     uint32_t until, poke, blocked_until;
     bool blocked;
@@ -2292,6 +2270,10 @@ static void tick_journal(notes_ui_t *ui)
     if (ui->blocked && !v.action) msg = "Busy. Try again";
     const char *main = "Record";
     bool saved = v.frames || v.recovered;
+    bool browse = !v.action && v.ready && saved;
+    if (ui->next) lv_obj_set_flag(ui->next, LV_OBJ_FLAG_HIDDEN, !browse || v.count < 2);
+    if (ui->more) lv_obj_set_flag(ui->more, LV_OBJ_FLAG_HIDDEN, !browse || !v.capacity);
+    unsigned capacity = v.capacity / J_HZ;
     bool can_send = v.frames && v.sent < v.parts;
     unsigned secs = (v.action ? v.position : v.frames) / J_HZ;
     if (v.action) {
@@ -2305,30 +2287,35 @@ static void tick_journal(notes_ui_t *ui)
     else if (saved) main = v.uncertain ? (v.parts == 1 ? "Retry send" : "Retry part") : v.sent ? "Resume send" : "Send to Muse";
     if (ui->confirm == J_SEND) {
         main = v.uncertain ? "Retry anyway" : "Confirm send";
-        msg = v.uncertain ? "May duplicate. Check Muse first." : "Send for transcript and summary?";
+        msg = v.uncertain ? "May duplicate. Check Muse first." : "Send this note to Muse?";
     }
     if (ui->confirm == J_DELETE) msg = "Delete the local copy?";
     int n = snprintf(status, sizeof(status), "%s\n%02u:%02u", msg, secs/60, secs%60);
     if (n > 0 && n < (int)sizeof(status)) {
-        if (v.parts)
+        if (v.count && !v.action)
+            snprintf(status+n, sizeof(status)-n, "   Note %u of %u   %u/%u sent", v.ordinal, v.count, v.sent, v.parts);
+        else if (v.parts)
             snprintf(status+n, sizeof(status)-n, "   %u/%u sent", v.sent, v.parts);
         else
-            snprintf(status+n, sizeof(status)-n, " / %02u:%02u", J_MAX/J_HZ/60, J_MAX/J_HZ%60);
+            snprintf(status+n, sizeof(status)-n, " / %02u:%02u", capacity/60, capacity%60);
     }
     if (ui->timer) {
         char duration[24], hint[48];
         snprintf(duration, sizeof(duration), "%02u:%02u", secs/60, secs%60);
-        if (v.parts == 1) snprintf(hint, sizeof(hint), "%s",
+        if (v.count && !v.action && v.ready)
+            snprintf(hint, sizeof(hint), "Note %u of %u   %02u:%02u free", v.ordinal, v.count, capacity/60, capacity%60);
+        else if (v.parts == 1) snprintf(hint, sizeof(hint), "%s",
             v.sent ? "Sent to Muse" : v.uncertain ? "Check Muse before retry" : "One voice note");
         else if (v.parts) snprintf(hint, sizeof(hint), "%u of %u parts sent", v.sent, v.parts);
-        else snprintf(hint, sizeof(hint), "Up to %02u:%02u on device", J_MAX/J_HZ/60, J_MAX/J_HZ%60);
+        else snprintf(hint, sizeof(hint), "Up to %02u:%02u on device", capacity/60, capacity%60);
         set_text(ui->timer, duration);
         set_text(ui->hint, hint);
         set_text(ui->status, msg);
         /* A resting bar shows space used. A running one tracks playback
          * or delivery relative to the length of the saved note. */
         bool running = v.action == J_PLAY || v.action == J_SEND;
-        unsigned total = v.frames && running ? v.frames : J_MAX;
+        unsigned total = v.frames && running ? v.frames :
+                         v.action == J_RECORD && v.capacity ? v.capacity : J_MAX;
         unsigned done = v.action ? v.position : v.frames;
         if (done > total) done = total;
         lv_obj_set_width(ui->fill, done ? 1 + (done * 251U / total) : 0);
@@ -2347,10 +2334,12 @@ static void on_journal(lv_event_t *e)
     journal_view_t v;
     muse_journal_view(&v);
     lv_obj_t *target = lv_event_get_current_target(e);
-    notes_ui_t *ui = target == s_quick.main || target == s_quick.delete_btn || target == s_quick.play
+    notes_ui_t *ui = target == s_quick.main || target == s_quick.delete_btn || target == s_quick.play ||
+                         target == s_quick.next || target == s_quick.more
                          ? &s_quick : &s_menu_notes;
     if (ui == &s_quick && !s_notes_visible) return;
     journal_action_t a = v.action ? J_STOP : target == ui->delete_btn ? J_DELETE :
+                         target == ui->more ? J_RECORD : target == ui->next ? J_NEXT :
                          target == ui->play ? J_PLAY : !v.ready ? J_CHECK :
                          v.frames ? J_SEND : J_RECORD;
     if ((a == J_SEND || a == J_DELETE) &&
@@ -2376,7 +2365,9 @@ static void build_journal(lv_obj_t *tile)
     ui->main = button(list, "Record", COLOR_ACCENT, on_journal, &ui->label);
     ui->play = button(list, "Play", COLOR_OK, on_journal, NULL);
     ui->delete_btn = button(list, "Delete", COLOR_WARN, on_journal, &ui->delete_text);
-    note(list, "One local note. Stop saves it. Send posts the note to a separate Muse chat for a transcript and summary.");
+    ui->more = button(list, "Record new", COLOR_ACCENT, on_journal, NULL);
+    ui->next = button(list, "Next note", COLOR_TEXT, on_journal, NULL);
+    note(list, "Stop saves locally. Up to eight notes share the free time. Send posts only the selected note to the Voice Notes chat. Delete frees space.");
     ui->confirm = 0;
     ui->blocked = false;
     muse_journal_request(J_CHECK);
@@ -2429,7 +2420,9 @@ void muse_notes_tile_build(lv_obj_t *tile)
     muse_theme_set_style_bg_color(tile, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     notes_text(tile, "Voice Notes", &lv_font_montserrat_20, COLOR_ACCENT, -166, 224);
-    s_quick.timer = notes_text(tile, "00:00", &lv_font_montserrat_28, COLOR_TEXT, -117, 224);
+    s_quick.timer = notes_text(tile, "00:00", &lv_font_montserrat_28, COLOR_TEXT, -117, 116);
+    s_quick.more = notes_key(tile, 84, -111, -117, "+ New", COLOR_ACCENT, NULL);
+    s_quick.next = notes_key(tile, 84, 111, -117, "Next", COLOR_TEXT, NULL);
     lv_obj_t *track = notes_box(tile, 252, 6, 0, -84, COLOR_CARD_PRESSED);
     s_quick.fill = notes_box(track, 0, 6, 0, 0, COLOR_ACCENT);
     lv_obj_align(s_quick.fill, LV_ALIGN_LEFT_MID, 0, 0);
@@ -2549,12 +2542,11 @@ static void build_sound_page(lv_obj_t *tile)
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 #if CONFIG_MUSE_LONG_NOTES
-#if MUSE_PHRASE_DEMO
-    s_film_sw = switch_row(list, "Filming mode", muse_phrase_filming(), on_film_sw);
-    s_film_help = note(list, "");
-    sync_film_switch();
+    const char *wake_title = "Hey Muse";
+#if MUSE_PERSONAL_WAKE
+    if (muse_personal_wake_active()) wake_title = "My phrase";
 #endif
-    row(list, NULL, "Hey Muse", &s_wake_sw, on_wake_sw, NULL);
+    row(list, NULL, wake_title, &s_wake_sw, on_wake_sw, NULL);
     set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
 #if CONFIG_MUSE_WAKEWORD_STARTS_CALL
     switch_row(list, "Wake to call", muse_wakeword_calls(), on_wake_calls);
@@ -2587,9 +2579,6 @@ static void tick_sound(void)
     }
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 #if CONFIG_MUSE_LONG_NOTES
-#if MUSE_PHRASE_DEMO
-    sync_film_switch();
-#endif
     set_text(s_wake_sw, muse_wake_label(muse_wakeword_mode()));
 #else
     bool wake_on = muse_wakeword_enabled();   /* also toggled by the menu, serial, wakeword.disable */
@@ -4174,7 +4163,8 @@ static void on_tests_img(lv_event_t *e)
 #if CONFIG_MUSE_UI_THEME
 static const char *appearance_name(void) {
 #if CONFIG_MUSE_OUTFIT_COLORS
-    return muse_theme_mode()==MUSE_THEME_AUTO ? "Outfit" : "Purple";
+    static const char *const names[]={"Outfit","Purple","Outfit","Ocean","Forest","Sunset","Rose"};
+    return names[muse_theme_mode()];
 #else
     static const char *const names[]={"Automatic","Dark","Light"};
     return names[muse_theme_mode()];
@@ -4183,7 +4173,8 @@ static const char *appearance_name(void) {
 static void on_appearance(lv_event_t *e) {
 #if CONFIG_MUSE_OUTFIT_COLORS
     (void)e;
-    muse_theme_request_mode(muse_theme_mode()==MUSE_THEME_AUTO ? MUSE_THEME_DARK : MUSE_THEME_AUTO);
+    unsigned next = (muse_theme_mode()+1) % (MUSE_THEME_LAST+1);
+    muse_theme_request_mode(next == MUSE_THEME_LIGHT ? MUSE_THEME_OCEAN : (muse_theme_mode_t)next);
 #else
     (void)e;muse_theme_request_mode((muse_theme_mode_t)((muse_theme_mode()+1)%3));
 #endif
@@ -4196,7 +4187,7 @@ static void build_appearance(lv_obj_t *tile) {
     lv_obj_t *list;s_appearance=page(tile,"APPEARANCE",true,&list);
     row(list,NULL,"Theme",&s_appearance_mode,on_appearance,NULL);
 #if CONFIG_MUSE_OUTFIT_COLORS
-    note(list,"Outfit matches your Muse. Tap Theme to switch between Outfit and Purple.");
+    note(list,"Outfit matches your Muse. Tap Theme to cycle through Outfit, Purple, Ocean, Forest, Sunset and Rose.");
 #else
     note(list,"Automatic follows the content background when available.");
 #endif
@@ -4810,9 +4801,6 @@ void muse_settings_ui_go_home(void)
  * (the bench's tap=set.<name>, the simulator's press=<name>). */
 static lv_obj_t *named(const char *what)
 {
-#if MUSE_PHRASE_DEMO
-    if (!strcmp(what, "filming")) return s_sound && s_current == s_sound ? s_film_sw : NULL;
-#endif
     if (!strcmp(what, "back")) return s_current ? lv_obj_get_user_data(s_current) : NULL;   /* the title's chevron */
     if (!strcmp(what, "about.fw")) return s_about_fw ? lv_obj_get_parent(s_about_fw) : NULL;
     if (!strcmp(what, "developer")) return s_home_dev;

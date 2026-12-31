@@ -17,7 +17,13 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-typedef enum { MUSE_THEME_AUTO, MUSE_THEME_DARK, MUSE_THEME_LIGHT } muse_theme_mode_t;
+typedef enum { MUSE_THEME_AUTO, MUSE_THEME_DARK, MUSE_THEME_LIGHT,
+               MUSE_THEME_OCEAN, MUSE_THEME_FOREST, MUSE_THEME_SUNSET, MUSE_THEME_ROSE } muse_theme_mode_t;
+#if CONFIG_MUSE_OUTFIT_COLORS
+#define MUSE_THEME_LAST MUSE_THEME_ROSE
+#else
+#define MUSE_THEME_LAST MUSE_THEME_LIGHT
+#endif
 typedef struct { bool light; uint32_t background; bool original_dark; } muse_theme_palette_t;
 muse_theme_palette_t muse_theme_palette(muse_theme_mode_t mode, bool hint_valid, uint32_t hint);
 /* Legacy RGB is a stable semantic key. Dark without a hint is byte-for-byte

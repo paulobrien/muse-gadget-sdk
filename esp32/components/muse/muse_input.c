@@ -108,6 +108,7 @@
 #include "muse_update.h"
 #if CONFIG_MUSE_LONG_NOTES
 #include "muse_journal.h"
+#include "muse_personal.h"
 #endif
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
@@ -3295,9 +3296,11 @@ static bool console_command(char *line, bool whole)
         journal_view_t v;
         muse_journal_view(&v);
         printf("@notes {\"ready\":%s,\"action\":%d,\"frames\":%u,\"position\":%u,"
-               "\"parts\":%u,\"sent\":%u,\"encode_us\":%u,\"uncertain\":%s,\"recovered\":%s}\n",
+               "\"parts\":%u,\"sent\":%u,\"encode_us\":%u,\"uncertain\":%s,\"recovered\":%s,"
+               "\"selected\":%u,\"count\":%u,\"free_frames\":%u}\n",
                v.ready ? "true" : "false", (int)v.action, v.frames, v.position, v.parts, v.sent,
-               v.encode_us, v.uncertain ? "true" : "false", v.recovered ? "true" : "false");
+               v.encode_us, v.uncertain ? "true" : "false", v.recovered ? "true" : "false",
+               v.ordinal, v.count, v.capacity);
         return true;
     }
 #endif
@@ -3712,10 +3715,15 @@ static bool console_command(char *line, bool whole)
             else if(!strcmp(name,"dark"))muse_theme_request_mode(MUSE_THEME_DARK);
 #if !CONFIG_MUSE_OUTFIT_COLORS
             else if(!strcmp(name,"light"))muse_theme_request_mode(MUSE_THEME_LIGHT);
+#else
+            else if(!strcmp(name,"ocean"))muse_theme_request_mode(MUSE_THEME_OCEAN);
+            else if(!strcmp(name,"forest"))muse_theme_request_mode(MUSE_THEME_FOREST);
+            else if(!strcmp(name,"sunset"))muse_theme_request_mode(MUSE_THEME_SUNSET);
+            else if(!strcmp(name,"rose"))muse_theme_request_mode(MUSE_THEME_ROSE);
 #endif
             else {printf("@theme error invalid\n");return true;}
         }
-        static const char *const names[]={"auto","dark","light"};
+        static const char *const names[]={"auto","dark","light","ocean","forest","sunset","rose"};
         uint32_t hint=muse_theme_hint();
         printf("@theme {\"mode\":\"%s\",\"hint_valid\":%s,\"hint_rgb\":%u,\"save_error\":%d}\n",
             names[muse_theme_mode()],(hint&0x1000000u)?"true":"false",(unsigned)(hint&0xffffff),muse_theme_save_error());
@@ -3805,9 +3813,9 @@ static void serial_task(void *arg)
 #endif
             if (line && whole && muse_local_press_console(line)) {
                 /* update.arm: the wired console's own word, an update with no press (never the Nordic UART's) */
-#if MUSE_PHRASE_DEMO
-            } else if (line && whole && muse_phrase_console(line)) {
-                /* Wired, local demo only. */
+#if CONFIG_MUSE_LONG_NOTES
+            } else if (line && whole && muse_personal_console(line)) {
+                /* Wired only. Never accept templates via Bluetooth. */
 #endif
 #if MUSE_PHONE_PORTAL
             } else if (line && whole && !strcmp(line, "wifi.portal.test")) {

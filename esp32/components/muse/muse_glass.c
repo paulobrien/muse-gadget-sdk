@@ -21,7 +21,8 @@ bool muse_glass_init(muse_glass_t *g,int w,int h,int radius)
     for(int i=0;i<1024;i++) g->sine[i]=(int16_t)lroundf(1024*sinf(i*0.00613592315f));
     /* Keep both optical surfaces and the falloff. Compress their radial
      * coordinate together instead of slicing off the inner reflection. */
-    const int depth=w==466 && h==466 && radius==233 ? GLASS_ROUND_DEPTH : GLASS_DEPTH;
+    const int depth=w==466 && h==466 && radius==233 ? GLASS_ROUND_DEPTH :
+                      (w==368 && h==448 ? 23 : GLASS_DEPTH);
     const float radial=1.6f*((float)GLASS_DEPTH/depth);
     unsigned n=0;
     for(int y=0;y<h/2;y++) {

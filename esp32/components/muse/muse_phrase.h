@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Volatile personal wake phrase. Same feature and streaming DTW as
+// Personal wake phrase. Same feature and streaming DTW as
 // experiments/wake-word/matcher.mjs. All scratch lives in the caller's arena.
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
+#include "muse_personal.h"
 #include <string.h>
 #include <math.h>
 
@@ -50,7 +52,7 @@ static void ph_init(ph_matcher *m)
     ph_reset(m);
 }
 
-static ph_frame ph_extract(ph_matcher *m, const int16_t *pcm)
+static inline ph_frame ph_extract(ph_matcher *m, const int16_t *pcm)
 {
     memmove(m->pcm, m->pcm+320, 81*sizeof(int16_t));
     memcpy(m->pcm+81, pcm, 320*sizeof(int16_t));
@@ -133,35 +135,34 @@ static float ph_step(ph_matcher *m, ph_frame f, int skip)
     return (a+b)*.5f;
 }
 
-// Trim the prompt's quiet edges. Reject silence, taps and continuous noise.
-static int ph_enrol(ph_matcher *m)
+/* The flasher supplies three quantised examples. Calibrate on-device,
+ * ignoring any client-supplied threshold. No executable model or PCM. */
+static bool ph_import(ph_matcher *m, const uint8_t *data, size_t bytes)
 {
-    if (m->count>=PH_N || m->pos<16) return -1;
-    float peak=0;
-    for (int i=0; i<m->pos; i++) if (m->take[i].power>peak) peak=m->take[i].power;
-    if (peak<.004f) return -1;
-    int lo=0, hi=m->pos;
-    float gate=peak*.005f;
-    while (lo<hi && m->take[lo].power<=gate) lo++;
-    while (hi>lo && m->take[hi-1].power<=gate) hi--;
-    if (hi-lo<16 || hi-lo>PH_LEN) return -2;
-    ph_example *e=&m->ex[m->count++];
-    e->len=hi-lo;
-    memcpy(e->v, m->take+lo, e->len*sizeof(ph_frame));
-    memset(m->take, 0, sizeof(m->take));
-    if (m->count==PH_N) {
-        float worst=0;
-        for (int i=0; i<PH_N; i++) {
-            ph_reset(m);
-            float best=1000;
-            for (int j=0; j<m->ex[i].len; j++) {
-                float score=ph_step(m,m->ex[i].v[j],i);
-                if (score<best) best=score;
-            }
-            if (best>worst) worst=best;
+    if (!ph_valid(data, bytes)) return false;
+    ph_init(m);
+    m->count = PH_N;
+    size_t at = 4;
+    for (int k=0; k<PH_N; k++) {
+        ph_example *e=&m->ex[k];
+        e->len=data[1+k];
+        for (int j=0; j<e->len; j++) {
+            memcpy(e->v[j].v, data+at, PH_DIM);
+            e->v[j].power=1;
+            at+=PH_DIM;
         }
-        m->cutoff=fminf(.155f,fmaxf(.034f,worst*1.16f+.006f));
     }
+    float worst=0;
+    for (int i=0; i<PH_N; i++) {
+        ph_reset(m);
+        float best=1000;
+        for (int j=0; j<m->ex[i].len; j++) {
+            float score=ph_step(m,m->ex[i].v[j],i);
+            if (score<best) best=score;
+        }
+        if (best>worst) worst=best;
+    }
+    m->cutoff=fminf(.155f,fmaxf(.034f,worst*1.16f+.006f));
     ph_reset(m);
-    return m->count;
+    return isfinite(worst) && worst < .20f;
 }

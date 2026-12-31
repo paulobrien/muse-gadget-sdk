@@ -232,7 +232,7 @@ esp_err_t muse_settings_init(void)
 #endif
 #if CONFIG_MUSE_UI_THEME
     b=MUSE_THEME_AUTO;load_u8("ui_theme_v1",&b);
-    atomic_store(&s_theme,b<=MUSE_THEME_LIGHT?b:MUSE_THEME_AUTO);
+    atomic_store(&s_theme,b<=MUSE_THEME_LAST?b:MUSE_THEME_AUTO);
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
     b = MUSE_AVATAR_BUILTIN;
@@ -318,7 +318,7 @@ void muse_settings_set_listener(muse_setting_cb_t cb)
 #if CONFIG_MUSE_UI_THEME
 muse_theme_mode_t muse_settings_theme(void) {return (muse_theme_mode_t)atomic_load(&s_theme);}
 esp_err_t muse_settings_set_theme(muse_theme_mode_t mode) {
-    if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LIGHT)return ESP_ERR_INVALID_ARG;
+    if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LAST)return ESP_ERR_INVALID_ARG;
     esp_err_t error=ESP_OK;
     LOCKED({
         if((unsigned)mode!=atomic_load(&s_theme)) {

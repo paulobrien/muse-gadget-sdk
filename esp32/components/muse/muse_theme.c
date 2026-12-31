@@ -39,7 +39,13 @@ void muse_theme_set_outfit(muse_outfit_t pair)
 }
 muse_outfit_t muse_theme_outfit(void)
 {
-    return (muse_outfit_t){atomic_load(&s_main), atomic_load(&s_second)};
+    switch (muse_theme_mode()) {
+    case MUSE_THEME_OCEAN:  return (muse_outfit_t){0x82caff, 0x80f4ed};
+    case MUSE_THEME_FOREST: return (muse_outfit_t){0x88e6af, 0xe3f899};
+    case MUSE_THEME_SUNSET: return (muse_outfit_t){0xffaf87, 0xffdb8c};
+    case MUSE_THEME_ROSE:   return (muse_outfit_t){0xff98bf, 0xd8adff};
+    default: return (muse_outfit_t){atomic_load(&s_main), atomic_load(&s_second)};
+    }
 }
 #endif
 void muse_theme_start(void) {
@@ -92,7 +98,7 @@ void muse_theme_request_mode(muse_theme_mode_t mode) {
 #if CONFIG_MUSE_OUTFIT_COLORS
     if(mode==MUSE_THEME_LIGHT)return;
 #endif
-    if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LIGHT)return;
+    if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LAST)return;
     if(atomic_exchange(&s_mode,(unsigned)mode)!=(unsigned)mode)atomic_fetch_add(&s_epoch,1);
     kick();
 }

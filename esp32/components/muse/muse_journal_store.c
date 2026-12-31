@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/* One Wi-Fi-only outbox. Never format an occupied BLE queue. The NVS
+/* Shared Wi-Fi outbox. Never format an occupied BLE queue. The NVS
  * namespace and mg_queue both participate in the normal owner sweep. */
 #include "muse_journal_store.h"
 #include "muse_journal.h"
@@ -37,7 +37,10 @@ typedef struct {
     const esp_partition_t *part;
     meta_t meta;
     uint8_t page[PAGE] __attribute__((aligned(4)));
-    unsigned next;
+    unsigned next, free_count;
+    uint16_t pages[J_SECTORS], empty[J_SECTORS];
+    meta_t slots[J_SLOTS];
+    char key_name[12];
     psa_key_id_t key;
     bool fresh;
 } store_t;
@@ -80,11 +83,12 @@ static bool blank(const uint8_t *p)
     return true;
 }
 
-static bool save(nvs_handle_t h, meta_t *m)
+static bool save(nvs_handle_t h, store_t *s)
 {
+    meta_t *m = &s->meta;
     size_t bytes = LEGACY_META;
     for (unsigned k=0; k<J_CUTS; ++k) if (m->cuts[k]) bytes = sizeof(*m);
-    return nvs_set_blob(h, "clip", m, bytes) == ESP_OK && nvs_commit(h) == ESP_OK;
+    return nvs_set_blob(h, s->key_name, m, bytes) == ESP_OK && nvs_commit(h) == ESP_OK;
 }
 
 static bool session(nvs_handle_t h, char out[37], bool create)
@@ -106,38 +110,68 @@ static bool session(nvs_handle_t h, char out[37], bool create)
     return true;
 }
 
-static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h)
+static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned action)
 {
     s->part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x4d, "mg_queue");
     if (!s->part || s->part->size != PAGE * J_SECTORS || s->part->address != 0xe30000)
         return "Unsupported storage";
-    memset(&s->meta, 0, sizeof(s->meta));
-    size_t n = sizeof(s->meta);
-    esp_err_t e = nvs_get_blob(h, "clip", &s->meta, &n);
-    if (e != ESP_ERR_NVS_NOT_FOUND && (e != ESP_OK || (n != LEGACY_META && n != sizeof(s->meta)) ||
-        s->meta.magic != MAGIC || s->meta.frames > J_MAX)) return IO_ERROR;
-    bool owned = e == ESP_OK;
-    bool end = false;
-    for (unsigned i = 0; i < J_SECTORS; i++) {
-        if (esp_partition_read(s->part, PAGE * i, s->page, PAGE) != ESP_OK) return IO_ERROR;
-        if (blank(s->page)) { end = true; continue; }
-        if (!owned) return "Queue in use. Keep BLE clips.";
-        if (end || !crypt_page(s, j, i, 0, false)) {
-            /* A power cut during the last write may leave a torn sector.
-             * Expose only the authenticated prefix. Don't adopt foreign data. */
-            sector_t *p = (sector_t *)s->page;
-            if (end || s->meta.frames || p->magic != MAGIC || p->name != s->meta.name ||
-                p->index != i) return "Queue needs recovery";
-            s->next++;
-            end = true;
+    /* Slot zero is the original clip. Sector headers already carry both
+     * recording ID and logical index. Rebuild the map without moving data
+     * or trusting an unauthenticated page for playback or erasure. */
+    unsigned vacant = J_SLOTS;
+    for (unsigned k = 0; k < J_SLOTS; k++) {
+        snprintf(s->key_name, sizeof(s->key_name), "clip%u", k);
+        if (!k) s->key_name[4] = 0;
+        meta_t *m = &s->slots[k];
+        size_t n = sizeof(*m);
+        esp_err_t e = nvs_get_blob(h, s->key_name, m, &n);
+        if (e == ESP_ERR_NVS_NOT_FOUND) {
+            if (vacant == J_SLOTS) vacant = k;
             continue;
         }
-        unsigned frames = ((sector_t *)s->page)->count;
-        s->next++;
-        j->frames += frames;
-        end = frames < J_SECTOR_FRAMES;
+        if (e != ESP_OK || (n != LEGACY_META && n != sizeof(*m)) ||
+            m->magic != MAGIC || m->frames > J_MAX) return IO_ERROR;
+        for (unsigned t=0; t<k; ++t)
+            if (s->slots[t].magic && s->slots[t].name == m->name) return IO_ERROR;
+        ++j->count;
     }
-    if (!owned) return NULL;
+    unsigned slot = j->slot % J_SLOTS;
+    if (action == J_RECORD) {
+        if (vacant == J_SLOTS) return "Eight notes saved";
+        slot = vacant;
+    } else if (j->count) {
+        if (action == J_NEXT) slot = (slot+1) % J_SLOTS;
+        while (!s->slots[slot].magic) slot = (slot+1) % J_SLOTS;
+    } else slot = 0;
+    j->slot = slot;
+    for (unsigned k=0; k<=slot; ++k) j->ordinal += !!s->slots[k].magic;
+    s->meta = s->slots[slot];
+    snprintf(s->key_name, sizeof(s->key_name), "clip%u", slot);
+    if (!slot) s->key_name[4] = 0;
+    unsigned expected[J_SLOTS] = {0};
+    for (unsigned i = 0; i < J_SECTORS; ++i) {
+        if (esp_partition_read(s->part, PAGE*i, s->page, PAGE) != ESP_OK) return IO_ERROR;
+        if (blank(s->page)) { s->empty[s->free_count++] = i; continue; }
+        sector_t *p = (sector_t *)s->page;
+        unsigned k = 0;
+        while (k < J_SLOTS && (!s->slots[k].magic || s->slots[k].name != p->name)) ++k;
+        if (p->magic != MAGIC || k == J_SLOTS) return "Queue in use. Keep BLE clips.";
+        if (p->index != expected[k]++) return "Queue needs recovery";
+        if (k == slot) s->pages[s->next++] = i;
+    }
+    j->capacity = vacant == J_SLOTS ? 0 : s->free_count * J_SECTOR_FRAMES;
+    if (!s->meta.magic) return NULL;
+    for (unsigned i=0; i<s->next; ++i) {
+        if (esp_partition_read(s->part, PAGE*s->pages[i], s->page, PAGE) != ESP_OK) return IO_ERROR;
+        if (!crypt_page(s, j, i, 0, false)) {
+            /* A torn tail on an unsealed clip can be explicitly discarded. */
+            if (s->meta.frames || i+1 != s->next) return "Queue needs recovery";
+            break;
+        }
+        unsigned frames = ((sector_t *)s->page)->count;
+        if (frames != J_SECTOR_FRAMES && i+1 != s->next) return IO_ERROR;
+        j->frames += frames;
+    }
     if (s->meta.frames && s->meta.frames != j->frames) return "Incomplete storage";
     j->recovered = !s->meta.frames;
     if (s->meta.frames) memcpy(j->cuts, s->meta.cuts, sizeof(j->cuts));
@@ -155,13 +189,19 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h)
     j->uncertain = s->meta.pending;
     snprintf(j->name, sizeof(j->name), "%08lx", (unsigned long)s->meta.name);
     if (!session(h, j->session, false)) return IO_ERROR;
+    if (action == J_SEND) {
+        size_t n=NOTE_TEXT_MAX;
+        esp_err_t e=nvs_get_blob(h,"instructions",j->instructions,&n);
+        if (e!=ESP_ERR_NVS_NOT_FOUND && (e!=ESP_OK ||
+            !journal_text_valid((const uint8_t *)j->instructions,n))) return "Check note instructions";
+    }
     return NULL;
 }
 
 static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsigned arg, nvs_handle_t h)
 {
     meta_t *m = &s->meta;
-    if (op == STORE_CHECK) return scan(s, j, h);
+    if (op == STORE_CHECK) return scan(s, j, h, arg);
     if (!s->part) return IO_ERROR;
 #ifdef ESP_PLATFORM
     if (op == STORE_PROBE) {
@@ -175,22 +215,26 @@ static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsi
     }
 #endif
     if (op == STORE_BEGIN) {
-        if (m->magic || s->next) return "Delete saved note first";
+        if (m->magic || s->next || !s->free_count) return "No space for another note";
         if (!session(h, j->session, true) || !secure_random(m->key, sizeof(m->key)) ||
             !secure_random(&m->name, sizeof(m->name))) return "Radio needed for secure storage";
+        for (unsigned k=0; k<J_SLOTS; ++k)
+            if (s->slots[k].magic && s->slots[k].name == m->name) return IO_ERROR;
         m->magic = MAGIC;
-        s->fresh = save(h, m);
+        s->fresh = save(h, s);
         return s->fresh ? NULL : IO_ERROR;
     }
     if (m->magic != MAGIC) return IO_ERROR;
     switch (op) {
     case STORE_APPEND: {
         unsigned i = s->next;
-        if (!s->fresh || i >= J_SECTORS || arg == 0 || arg > J_SECTOR_FRAMES ||
-            esp_partition_read(s->part, PAGE*i, s->page, PAGE) != ESP_OK || !blank(s->page) ||
+        if (!s->fresh || i >= s->free_count) return IO_ERROR;
+        unsigned physical = s->pages[i] = s->empty[i];
+        if (arg == 0 || arg > J_SECTOR_FRAMES ||
+            esp_partition_read(s->part, PAGE*physical, s->page, PAGE) != ESP_OK || !blank(s->page) ||
             !crypt_page(s, j, i, arg, true)) return IO_ERROR;
         s->next++;
-        if (esp_partition_write(s->part, PAGE*i, s->page, PAGE) != ESP_OK) return IO_ERROR;
+        if (esp_partition_write(s->part, PAGE*physical, s->page, PAGE) != ESP_OK) return IO_ERROR;
         return NULL;
     }
     case STORE_SEAL:
@@ -198,31 +242,31 @@ static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsi
         memcpy(m->cuts, j->cuts, sizeof(m->cuts));
         m->frames = j->frames;
         s->fresh = false;
-        return save(h, m) ? NULL : IO_ERROR;
+        return save(h, s) ? NULL : IO_ERROR;
     case STORE_READ:
-        return arg < s->next && esp_partition_read(s->part, PAGE*arg, s->page, PAGE) == ESP_OK &&
+        return arg < s->next && esp_partition_read(s->part, PAGE*s->pages[arg], s->page, PAGE) == ESP_OK &&
                crypt_page(s, j, arg, 0, false) ? NULL : "Cannot read note";
     case STORE_SUBMIT:
         if (!j->frames || (m->pending && m->pending != arg)) return IO_ERROR;
         if (arg == J_WHOLE ? (!j->whole || m->sent) :
             (j->whole || arg != m->sent + 1 || arg > journal_parts(j->frames))) return IO_ERROR;
         m->pending = arg;
-        return save(h, m) ? NULL : IO_ERROR;
+        return save(h, s) ? NULL : IO_ERROR;
     case STORE_ACK:
         if (!arg || arg != m->pending) return IO_ERROR;
         m->pending = 0;
         m->sent = arg == J_WHOLE ? journal_parts(j->frames) : arg;
-        return save(h, m) ? NULL : IO_ERROR;
+        return save(h, s) ? NULL : IO_ERROR;
     case STORE_ERASE:
         /* Erase backwards so a power cut leaves a recoverable prefix. */
         m->frames = m->pending = m->sent = 0;
         memset(m->cuts, 0, sizeof(m->cuts));
-        if (!save(h, m)) return IO_ERROR;
+        if (!save(h, s)) return IO_ERROR;
         while (s->next) {
-            if (esp_partition_erase_range(s->part, PAGE * --s->next, PAGE) != ESP_OK) return IO_ERROR;
+            if (esp_partition_erase_range(s->part, PAGE * s->pages[--s->next], PAGE) != ESP_OK) return IO_ERROR;
             vTaskDelay(1);
         }
-        return nvs_erase_key(h, "clip") == ESP_OK && nvs_commit(h) == ESP_OK ? NULL : IO_ERROR;
+        return nvs_erase_key(h, s->key_name) == ESP_OK && nvs_commit(h) == ESP_OK ? NULL : IO_ERROR;
     default: return IO_ERROR;
     }
 }

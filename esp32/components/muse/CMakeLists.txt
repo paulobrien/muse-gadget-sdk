@@ -413,7 +413,7 @@ if(IDF_TARGET STREQUAL "esp32s31")
 endif()
 list(APPEND muse_priv_requires muse_wakeword)   # registers empty unless MUSE_WAKEWORD_ENABLE
 if(CONFIG_MUSE_LONG_NOTES)
-    list(APPEND srcs "muse_journal.c" "muse_journal_store.c" "muse_glass.c")
+    list(APPEND srcs "muse_journal.c" "muse_journal_store.c" "muse_personal.c" "muse_glass.c")
 endif()
 
 idf_component_register(

@@ -92,23 +92,37 @@ static bool s_started;
  * (see ww_runner.h). Writers: s_mode and s_disables any task;
  * s_playback, s_ptt_turn and s_pending_* muse_voice; s_applied_* and the
  * rest the wake task. */
-#if MUSE_PHRASE_DEMO
-#include <stdio.h>
+#if MUSE_PERSONAL_WAKE
+#include "muse_personal.h"
 #include "muse_phrase.h"
-static atomic_bool s_demo, s_film;
-// Only the wake task owns these deadlines. No filming state goes to NVS.
-static int64_t s_film_until, s_resume_at, s_next_poke;
-#define FILM_DURATION_US (15LL * 60 * 1000000)
-#define FILM_SETTLE_US 1500000
-static atomic_int s_command, s_result, s_examples, s_best, s_limit;
-enum { DEMO_OFF, DEMO_TAKE, DEMO_READY, DEMO_TEST, DEMO_PASS, DEMO_LIVE,
-       DEMO_HIT, DEMO_QUIET, DEMO_LENGTH, DEMO_MISS, DEMO_BLOCKED };
-enum { TAKE=1, PRACTICE, ARM, CLEAR, CANCEL, FILM };
-static ph_matcher *s_ph; // wake task owns the arena and all matching
-static int64_t s_expiry;
-static atomic_bool s_passed;
-static bool s_in_call;
+static ph_matcher *s_phrase;
+static bool s_invalid;
+static int64_t s_resume;
+bool muse_personal_wake_active(void) { return s_phrase != NULL; }
+
+/* Only replace a detector at boot. Profile changes cannot arm listening. */
+static void load_phrase(void)
+{
+    uint8_t *data = heap_caps_malloc(PH_BYTES, MUSE_BIG_CAPS);
+    size_t bytes = PH_BYTES;
+    if (!data || !muse_personal_read(data, &bytes)) s_invalid = true;
+    else if (bytes) {
+        ph_matcher *matcher = heap_caps_malloc(sizeof(*matcher), MUSE_BIG_CAPS);
+        if (matcher && ph_import(matcher, data, bytes)) s_phrase = matcher;
+        else { free(matcher); s_invalid = true; }
+    }
+    if (data) { memset(data, 0, PH_BYTES); free(data); }
+}
 #endif
+
+static void reset_detector(void)
+{
+#if MUSE_PERSONAL_WAKE
+    if (s_phrase) { ph_reset(s_phrase); return; }
+#endif
+    ww_runner_reset(s_runner);
+}
+
 static atomic_uint s_mode;      /* desired listening opt-in */
 /* Disable generation: bumped by every disable. A press carries the value
  * from when its wake was heard, and muse_voice drops the turn once it
@@ -154,14 +168,14 @@ static volatile bool s_turn_end_req;   /* muse_voice ended the hands-free turn i
 
 const char *muse_wakeword_runner_kind(void)
 {
+#if MUSE_PERSONAL_WAKE
+    if (s_phrase) return "personal";
+#endif
     return "executorch";
 }
 
 bool muse_wakeword_enabled(void)
 {
-#if MUSE_PHRASE_DEMO
-    if (atomic_load(&s_demo)) return true;
-#endif
     return s_started && atomic_load(&s_mode) != MUSE_WAKE_OFF;
 }
 
@@ -171,15 +185,8 @@ static bool permitted(void)
 {
     unsigned mode = atomic_load(&s_mode);
 #if CONFIG_MUSE_LONG_NOTES
-#if MUSE_PHRASE_DEMO
-    if (atomic_load(&s_demo)) {
-        if (atomic_load(&s_film)) {
-            mode = MUSE_WAKE_SCREEN;
-        } else {
-            if (!muse_state_power().usb || muse_state_on_battery()) return false;
-            mode = MUSE_WAKE_USB;
-        }
-    }
+#if MUSE_PERSONAL_WAKE
+    if (s_invalid) return false;
 #endif
     if (!mode) return false;
     bool asleep = muse_state_asleep();
@@ -290,9 +297,6 @@ static void set_mode(unsigned mode)
         }
         return;
     }
-#if MUSE_PHRASE_DEMO
-    if (atomic_load(&s_demo)) atomic_store(&s_command, CLEAR);
-#endif
     muse_settings_set_wakeword_mode(mode);
     /* Publish only. The wake task applies the transition, so a
      * redundant enable cannot reset a live session out from under
@@ -355,11 +359,7 @@ static void tick(const muse_wakeword_input_t *in)
     if (before == MUSE_WW_IDLE && now == MUSE_WW_ARMED) {
 #if CONFIG_MUSE_WAKEWORD_STARTS_CALL
 #if CONFIG_MUSE_LONG_NOTES
-        if (muse_wakeword_calls()
-#if MUSE_PHRASE_DEMO
-            || atomic_load(&s_demo)
-#endif
-        )
+        if (muse_wakeword_calls())
 #endif
         {
             /* Muse speaks its replies in a call only: a voice note's reply is a caption in silence. So a wake asks for a
@@ -467,7 +467,7 @@ static void apply_requests(void)
             muse_wakeword_core_reset(&s_core);   /* an owed release still goes */
             atomic_store(&s_pending_down, false);
             atomic_store(&s_pending_up, false);
-            ww_runner_reset(s_runner);
+            reset_detector();
         } else {
             muse_ww_ring_clear(&s_pre);
             atomic_fetch_add(&s_disables, 1);   /* invalidate a queued synthetic press */
@@ -477,6 +477,9 @@ static void apply_requests(void)
              * enabled=false; the task keeps ticking until it is idle. */
         }
         s_applied_enabled = on;
+#if MUSE_PERSONAL_WAKE
+        if (s_phrase) ph_reset(s_phrase);
+#endif
         ww_runner_set_listening(s_runner, on);
         ESP_LOGI(TAG, "listening %s (runner=%s)", on ? "on" : "off", muse_wakeword_runner_kind());
     }
@@ -497,7 +500,7 @@ static void apply_requests(void)
         ww_runner_set_suppressed(s_runner, s_applied_playback || s_applied_ptt_turn);
         muse_ww_ring_clear(&s_pre);   /* Muse's own output is never pre-roll */
         if (!s_applied_playback) {
-            ww_runner_reset(s_runner);   /* no stale model state across turns */
+            reset_detector();   /* no stale model state across turns */
         }
     }
     if (s_ptt_turn != s_applied_ptt_turn) {
@@ -506,7 +509,7 @@ static void apply_requests(void)
         ww_runner_set_suppressed(s_runner, s_applied_playback || s_applied_ptt_turn);
         if (turned_off) {
             muse_ww_ring_clear(&s_pre);
-            ww_runner_reset(s_runner);
+            reset_detector();
         }
     }
 }
@@ -526,183 +529,6 @@ static void snapshot_status(void)
     }
 }
 
-#if MUSE_PHRASE_DEMO
-bool muse_phrase_trained(void)
-{
-    return atomic_load(&s_passed);
-}
-
-bool muse_phrase_filming(void)
-{
-    return atomic_load(&s_film);
-}
-
-void muse_phrase_set_filming(bool on)
-{
-    if (!on || (muse_phrase_trained() && !atomic_load(&s_mode))) {
-        atomic_store(&s_command,on ? FILM : CANCEL);
-    }
-}
-
-bool muse_phrase_console(const char *line)
-{
-    if (strncmp(line,"molly.",6)) return false;
-    const char *cmd=line+6;
-    int op = !strcmp(cmd,"take") ? TAKE : !strcmp(cmd,"test") ? PRACTICE :
-             !strcmp(cmd,"arm") ? ARM : !strcmp(cmd,"clear") ? CLEAR :
-             !strcmp(cmd,"cancel") ? CANCEL : !strcmp(cmd,"film") ? FILM : 0;
-    if (op && s_started) atomic_store(&s_command,op);
-    printf("@molly {\"state\":%d,\"count\":%d,\"best\":%d,\"cut\":%d,\"busy\":%d,\"film\":%d,\"trained\":%d}\n",
-           s_started ? atomic_load(&s_result) : DEMO_BLOCKED, atomic_load(&s_examples),
-           atomic_load(&s_best),atomic_load(&s_limit),atomic_load(&s_command),atomic_load(&s_film) ? 1 : 0,
-           muse_phrase_trained() ? 1 : 0);
-    return true;
-}
-
-static void demo_end(int result)
-{
-    atomic_store(&s_demo,false);
-    atomic_store(&s_film,false);
-    if (s_ph) ph_reset(s_ph);
-    atomic_store(&s_result,result);
-    s_expiry=esp_timer_get_time()+(muse_phrase_trained() ? 1800000000LL : 600000000LL);
-    muse_state_nudge();
-}
-
-static void demo_poll(void)
-{
-    int op=atomic_exchange(&s_command,0);
-    if (!s_ph && !op) return;
-    int64_t now=esp_timer_get_time();
-    bool active=atomic_load(&s_demo);
-    int result=atomic_load(&s_result);
-    bool usb=muse_state_power().usb && !muse_state_on_battery();
-    bool film=atomic_load(&s_film);
-    // Only a rehearsed profile can leave USB. It can be armed again locally
-    // for 30 minutes after use. Disarming never persists an ordinary wake opt-in.
-    if (op==CLEAR || (s_ph && ((!usb && !muse_phrase_trained()) || (!active && now>=s_expiry)))) {
-        if (active) atomic_fetch_add(&s_disables,1);
-        if (s_ph) { memset(s_ph,0,sizeof(*s_ph)); free(s_ph); s_ph=NULL; }
-        s_passed=false;
-        atomic_store(&s_examples,0);
-        atomic_store(&s_best,0);
-        atomic_store(&s_limit,0);
-        demo_end(DEMO_OFF);
-        return;
-    }
-    if (film) {
-        if (op==CANCEL || now>=s_film_until || muse_state_asleep() || muse_passcode_locked() ||
-            !muse_settings_speaker_on() || muse_settings_volume()==0 || muse_motion_quiet() ||
-            muse_journal_pending() || atomic_load(&s_mode)) {
-            demo_end(DEMO_READY);
-            return;
-        }
-        // Menus pause the microphone via permitted(). Never stitch a match
-        // across leaving Home or use this mode to hold a Settings page awake.
-        if (!muse_ui_face_active()) {
-            if (now>=s_resume_at) ph_reset(s_ph);
-            s_resume_at=now+FILM_SETTLE_US;
-            return;
-        }
-        // Keep the display and the normal listening indicator visible on battery.
-        if (now>=s_next_poke) {
-            muse_state_poke();
-            s_next_poke=now+2000000;
-        }
-        bool in_call=muse_voice_in_call();
-        if (result==DEMO_HIT) {
-            // Allow time for the queued call to start. A failed connection
-            // must not leave the matcher permanently waiting for a hangup.
-            if (in_call) s_in_call=true;
-            if (in_call || (!s_in_call && now<s_expiry)) return;
-            s_in_call=false;
-            ph_reset(s_ph);
-            s_resume_at=now+FILM_SETTLE_US;
-            atomic_store(&s_result,DEMO_LIVE);
-        }
-        if (in_call || s_playback || s_ptt_turn) {
-            if (now>=s_resume_at) ph_reset(s_ph);
-            s_resume_at=now+FILM_SETTLE_US;
-        }
-        return;
-    }
-    if (active) {
-        if (!usb || op==CANCEL) {
-            demo_end(DEMO_READY);
-        } else if (result==DEMO_HIT) {
-            if (muse_voice_in_call()) s_in_call=true;
-            else if (s_in_call || now>=s_expiry) demo_end(DEMO_READY);
-        } else if (!permitted() || s_playback || s_ptt_turn || muse_voice_in_call()) {
-            demo_end(DEMO_BLOCKED);
-        } else if (now>=s_expiry) {
-            demo_end(DEMO_MISS);
-        }
-        return;
-    }
-    if (!op || op==CANCEL) return;
-    if ((!usb && op!=FILM) || atomic_load(&s_mode) || muse_voice_in_call() ||
-        (s_playback && op!=FILM) || s_ptt_turn ||
-        s_applied_enabled || (op!=TAKE && (!s_ph || s_ph->count!=PH_N)) ||
-        ((op==ARM || op==FILM) && !s_passed) || (op==TAKE && s_ph && s_ph->count==PH_N)) {
-        atomic_store(&s_result,DEMO_BLOCKED);
-        return;
-    }
-    if (!s_ph) {
-        s_ph=heap_caps_malloc(sizeof(*s_ph),MUSE_BIG_CAPS);
-        if (!s_ph) { atomic_store(&s_result,DEMO_BLOCKED); return; }
-        ph_init(s_ph);
-    }
-    ph_reset(s_ph);
-    atomic_store(&s_best,1000);
-    s_in_call=false;
-    if (op==FILM) {
-        s_film_until=now+FILM_DURATION_US;
-        s_resume_at=now;
-        s_next_poke=now+2000000;
-        atomic_store(&s_film,true);
-    }
-    s_expiry=now+(op==ARM ? 90000000LL : op==TAKE ? 5000000LL : 12000000LL);
-    atomic_store(&s_result,op==TAKE ? DEMO_TAKE : op==PRACTICE ? DEMO_TEST : DEMO_LIVE);
-    atomic_store(&s_demo,true);
-    if (op!=FILM && !permitted()) { demo_end(DEMO_BLOCKED); return; }
-    muse_state_poke();
-    muse_state_nudge();
-}
-
-static bool demo_audio(const int16_t *pcm)
-{
-    int result=atomic_load(&s_result);
-    if (result==DEMO_HIT || !s_ph || atomic_load(&s_command) || !permitted()) return false;
-    if (atomic_load(&s_film)) {
-        int64_t now=esp_timer_get_time();
-        if (now<s_resume_at || now>=s_film_until || muse_voice_in_call() || s_playback || s_ptt_turn) return false;
-    }
-    ph_frame f=ph_extract(s_ph,pcm);
-    if (result==DEMO_TAKE) {
-        s_ph->take[s_ph->pos++]=f;
-        if (s_ph->pos==PH_TAKE) {
-            int rc=ph_enrol(s_ph);
-            atomic_store(&s_examples,s_ph->count);
-            atomic_store(&s_limit,(int)(s_ph->cutoff*1000));
-            demo_end(rc==-1 ? DEMO_QUIET : rc==-2 ? DEMO_LENGTH : DEMO_READY);
-        }
-    } else if (result==DEMO_TEST || result==DEMO_LIVE) {
-        float score=ph_step(s_ph,f,-1);
-        if (score*1000<atomic_load(&s_best)) atomic_store(&s_best,(int)(score*1000));
-        if (score<s_ph->cutoff) {
-            if (result==DEMO_TEST) {
-                s_passed=true;
-                demo_end(DEMO_PASS);
-            } else {
-                atomic_store(&s_result,DEMO_HIT);
-                s_expiry=esp_timer_get_time()+8000000;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-#endif
 
 static muse_wakeword_input_t next_input(const int16_t *pcm)
 {
@@ -717,10 +543,18 @@ static muse_wakeword_input_t next_input(const int16_t *pcm)
         .playback = s_applied_playback || s_applied_ptt_turn,
         .enabled = s_applied_enabled,
     };
-#if MUSE_PHRASE_DEMO
-    if (atomic_load(&s_demo)) {
-        in.event = !in.playback && !in.ptt_down && !in.ptt_up && demo_audio(pcm)
-                   ? WW_EVENT_WAKE : WW_EVENT_NONE;
+#if MUSE_PERSONAL_WAKE
+    if (s_phrase) {
+        int64_t now = esp_timer_get_time();
+        if (!in.enabled || in.playback || in.ptt_down || in.ptt_up || muse_voice_in_call() ||
+            muse_wakeword_core_state(&s_core) != MUSE_WW_IDLE) {
+            ph_reset(s_phrase);
+            s_resume = now + 800000;
+        } else if (now >= s_resume && ph_step(s_phrase, ph_extract(s_phrase, pcm), -1) < s_phrase->cutoff) {
+            ph_reset(s_phrase);
+            s_resume = now + 2000000;
+            in.event = WW_EVENT_WAKE;
+        }
         return in;
     }
 #endif
@@ -733,9 +567,6 @@ static void wake_task(void *arg)
     (void)arg;
     static muse_ww_chunk_t item;
     for (;;) {
-#if MUSE_PHRASE_DEMO
-        demo_poll();
-#endif
         apply_requests();
         /* A waiting wake ends on the clock too, whether or not audio came
          * meanwhile (a stalled tap, a reply playing): end it and its pre-roll. */
@@ -775,10 +606,7 @@ static void wake_task(void *arg)
             if (muse_wakeword_core_gap(&s_core, &s_pre)) {
                 muse_state_set_caption("%s", "");   /* the wake's prompt, as when no speech follows */
             }
-            ww_runner_reset(s_runner);   /* nor the model's history */
-#if MUSE_PHRASE_DEMO
-            if (atomic_load(&s_demo) && s_ph) ph_reset(s_ph);
-#endif
+            reset_detector();   /* nor the model's history */
         }
         s_have_seq = true;
         if (!s_applied_playback && !s_applied_ptt_turn) {
@@ -840,6 +668,9 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
     };
     muse_wakeword_core_init(&s_core, &core_cfg);
 #if CONFIG_MUSE_LONG_NOTES
+#if MUSE_PERSONAL_WAKE
+    load_phrase();
+#endif
     atomic_store(&s_mode, muse_settings_wakeword_mode());
 #if CONFIG_MUSE_WAKEWORD_STARTS_CALL
     atomic_store(&s_call_action, muse_settings_wake_calls());

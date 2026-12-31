@@ -25,12 +25,9 @@
 #include "freertos/queue.h"
 #include "sdkconfig.h"
 
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_WAKEWORD_STARTS_CALL
-#define MUSE_PHRASE_DEMO 1
-bool muse_phrase_console(const char *line);
-bool muse_phrase_trained(void);
-bool muse_phrase_filming(void);
-void muse_phrase_set_filming(bool on);
+#if CONFIG_MUSE_LONG_NOTES && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+#define MUSE_PERSONAL_WAKE 1
+bool muse_personal_wake_active(void);
 #endif
 
 /*

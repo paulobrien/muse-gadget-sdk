@@ -7,11 +7,11 @@
 extern "C" {
 #endif
 
-typedef enum { J_CHECK = 1, J_RECORD, J_PLAY, J_SEND, J_DELETE, J_STOP } journal_action_t;
+typedef enum { J_CHECK = 1, J_RECORD, J_PLAY, J_SEND, J_DELETE, J_STOP, J_NEXT } journal_action_t;
 typedef struct {
     journal_action_t action;
     unsigned frames, position, sent, parts;
-    unsigned encode_us;
+    unsigned encode_us, slot, ordinal, count, capacity;
     bool ready, uncertain, recovered;
     const char *message;
 } journal_view_t;

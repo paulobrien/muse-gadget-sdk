@@ -2,14 +2,16 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "muse_personal.h"
 
-enum { J_PACKET = 25, J_HZ = 50, J_SECTOR_FRAMES = 160, J_SECTORS = 464,
+enum { J_SLOTS = 8, J_PACKET = 25, J_HZ = 50, J_SECTOR_FRAMES = 160, J_SECTORS = 464,
        J_MAX = J_SECTOR_FRAMES * J_SECTORS, J_PART = 40 * J_HZ,
        J_CUTS = (J_MAX - 1) / J_PART, J_SHIFT = 75 };
 typedef struct {
     uint32_t frames, sent;
+    unsigned slot, ordinal, count, capacity;
     bool uncertain, recovered, whole;
-    char session[37], name[9];
+    char session[37], name[9], instructions[NOTE_TEXT_MAX+1];
     int8_t cuts[J_CUTS];
     uint8_t packets[J_SECTOR_FRAMES][J_PACKET];
 } journal_store_t;

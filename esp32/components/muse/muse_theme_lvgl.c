@@ -98,7 +98,7 @@ bool muse_theme_lvgl_tick(void) {
     if(epoch==s_epoch)return false;
     s_epoch=epoch;
 #if CONFIG_MUSE_OUTFIT_COLORS
-    s_match=muse_theme_mode()==MUSE_THEME_AUTO;
+    s_match=muse_theme_mode()!=MUSE_THEME_DARK;
     s_outfit=muse_theme_outfit();
     s_palette=muse_theme_palette(MUSE_THEME_DARK,false,0);
 #else
