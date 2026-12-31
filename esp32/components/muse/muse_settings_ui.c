@@ -2114,6 +2114,25 @@ static void set_val(lv_obj_t *l, const char *fmt, int v)
     set_text(l, buf);
 }
 
+#if MUSE_REPLY_SOUND
+static lv_obj_t *s_sound_profile;
+static const char *const reply_names[MUSE_REPLY_COUNT] = { "Original", "Clear", "Boost" };
+
+static void on_reply_sound(lv_event_t *e)
+{
+    (void)e;
+    unsigned next = (muse_settings_reply_sound() + 1) % MUSE_REPLY_COUNT;
+    muse_settings_set_reply_sound(next);
+    set_text(s_sound_profile, reply_names[next]);
+}
+
+static void on_reply_sample(lv_event_t *e)
+{
+    (void)e;
+    muse_voice_request_mp3test();
+}
+#endif
+
 static void on_speaker_sw(lv_event_t *e)
 {
     muse_settings_set_speaker_on(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -2499,6 +2518,12 @@ static void build_sound_page(lv_obj_t *tile)
         lv_obj_set_flag(s_spk_mute, LV_OBJ_FLAG_HIDDEN,
                         !muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume()));
         s_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
+#if MUSE_REPLY_SOUND
+        row(list, NULL, "Speech", &s_sound_profile, on_reply_sound, NULL);
+        set_text(s_sound_profile, reply_names[muse_settings_reply_sound()]);
+        button(list, "Play sample", COLOR_ACCENT, on_reply_sample, NULL);
+        note(list, "Tap Speech to change how replies sound. Play sample works offline.");
+#endif
     }
     s_gain_sl = slider(list, "Mic gain", 0, MUSE_MIC_GAIN_MAX / 3, muse_settings_mic_gain() / 3, &s_gain_val, on_gain);
 

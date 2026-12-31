@@ -3795,6 +3795,12 @@ static void serial_task(void *arg)
             char *line = heap_caps_malloc(SERIAL_LINE, MUSE_BIG_CAPS);
             char none[1];   /* no room: the line is read and dropped */
             bool whole = read_line(line ? line : none, line ? SERIAL_LINE : sizeof(none));
+#if MUSE_REPLY_SOUND
+            if (line && whole && !strncmp(line, "speech.preview=", 15) &&
+                line[15] >= '0' && line[15] < '0' + MUSE_REPLY_COUNT && !line[16]) {
+                muse_voice_preview(line[15] - '0');
+            } else
+#endif
             if (line && whole && muse_local_press_console(line)) {
                 /* update.arm: the wired console's own word, an update with no press (never the Nordic UART's) */
 #if MUSE_PHRASE_DEMO

@@ -56,6 +56,35 @@ class SpkDsp(unittest.TestCase):
                         str(ROOT / 'tests/muse_spk_dsp_harness.c'), str(MUSE / 'muse_spk_dsp.c'), '-lm',
                         '-o', str(cls.exe)], check=True)
 
+    def test_reply_presets(self):
+        def run(profile, samples):
+            data = struct.pack(f"<{len(samples)}h", *samples)
+            out = subprocess.run([str(self.exe), "reply", str(profile)], input=data,
+                                 capture_output=True, check=True).stdout
+            return struct.unpack(f"<{len(out)//2}h", out)
+
+        def tone(hz, amp):
+            return tuple(round(amp * math.sin(2 * math.pi * hz * i / RATE)) for i in range(8003))
+
+        raw = tone(1000, 2000)
+        for p in (0, 99):
+            self.assertEqual(raw, run(p, raw))
+        levels = []
+        for p in (1, 2):
+            out = run(p, raw)
+            self.assertEqual(len(out), len(raw) + 32)
+            self.assertFalse(any(out[:32]))
+            self.assertTrue(any(out[-32:]))
+            self.assertFalse(any(run(p, [0] * 500)))
+            peak = max(map(abs, run(p, tone(3100, 32767))))
+            self.assertLessEqual(peak, round(32768 * 10 ** (-2 / 20)))
+            level = max(map(abs, out[-1000:]))
+            levels.append(level)
+            self.assertLess(max(map(abs, run(p, tone(90, 2000))[-1000:])), level / 2)
+            self.assertGreater(max(map(abs, run(p, tone(3100, 2000))[-1000:])), level)
+        self.assertGreater(levels[0], 2000)
+        self.assertGreater(levels[1], levels[0])
+
     def run_h(self, *args):
         return subprocess.run([str(self.exe), *map(str, args)], capture_output=True, text=True, check=True).stdout
 

@@ -388,7 +388,40 @@ static volatile bool s_monitor;
 static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
 static volatile bool s_loopback;
+#if MUSE_REPLY_SOUND
+/* All three playback paths run on the same voice task. */
+_Static_assert(MUSE_AUDIO_RATE == 16000, "reply EQ expects 16 kHz");
+static atomic_uint s_mp3test;  /* profile + 1 or zero when idle */
+static muse_spk_dsp_t s_reply_dsp;
+static bool s_processing, s_delayed;
+static unsigned s_profile;
+
+static void reply_begin(unsigned profile)
+{
+    s_profile = profile;
+    s_processing = muse_spk_reply_init(&s_reply_dsp, profile);
+    s_delayed = false;
+}
+
+static void reply_shape(int16_t *pcm, size_t n)
+{
+    if (!s_processing || !n) return;
+    muse_spk_dsp_process(&s_reply_dsp, pcm, n);
+    s_delayed = true;
+}
+
+/* Drain the two milliseconds of look-ahead only on clean boundaries. */
+static void reply_finish(void)
+{
+    if (!s_delayed) return;
+    int16_t tail[MUSE_SPK_DSP_LOOKAHEAD] = {0};
+    muse_spk_dsp_process(&s_reply_dsp, tail, MUSE_SPK_DSP_LOOKAHEAD);
+    muse_audio_write(tail, MUSE_SPK_DSP_LOOKAHEAD);
+    s_delayed = false;
+}
+#else
 static volatile bool s_mp3test;
+#endif
 static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
 static atomic_bool s_shutdown;
@@ -1273,6 +1306,9 @@ static void go_idle(const char *caption);
  */
 static bool hatch_reply(bool *delivered, const char *opening, bool note)
 {
+#if MUSE_REPLY_SOUND
+    reply_begin(muse_settings_reply_sound());
+#endif
     (void)note;   /* (read only with live calls) */
     muse_wakeword_set_playback(true);   /* never trigger on Muse's own voice */
     atomic_store(&s_reply_waiting, false);
@@ -1374,6 +1410,9 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
                 muse_state_set_mode(MUSE_MODE_SPEAKING);
                 ESP_LOGI(TAG, "reply audio after %.2fs", (esp_timer_get_time() - t0) / 1e6);
             }
+#if MUSE_REPLY_SOUND
+            reply_shape(buf, n);
+#endif
             muse_state_set_level(muse_audio_level(buf, n));
             muse_audio_write(buf, n);
             last_audio_us = esp_timer_get_time();
@@ -1384,6 +1423,9 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
             ESP_LOGI(TAG, "reply progress: %s", incomplete[0] ? "incomplete" : "complete");
             break;
         } else if (speaking) {
+#if MUSE_REPLY_SOUND
+            reply_finish();
+#endif
             /* Between messages: keep the speaker fed so it doesn't replay stale DMA. */
             muse_state_set_level(0);
             muse_audio_write(silence, MUSE_AUDIO_CHUNK);
@@ -1418,6 +1460,9 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
         }
     }
     if (played) {
+#if MUSE_REPLY_SOUND
+        reply_finish();
+#endif
         muse_audio_write_end();   /* the speech chain's last 2 ms (a board with one; muse_audio.h) */
     }
     muse_state_set_level(0);
@@ -2290,6 +2335,9 @@ static void call_view(muse_voice_view_t view)
  * crossing into a different press. */
 static void run_call(bool ptt, size_t waking_chunks)
 {
+#if MUSE_REPLY_SOUND
+    reply_begin(muse_settings_reply_sound());
+#endif
     s_call_kept = false;   /* any call answers one asked for */
 #if CONFIG_MUSE_VOICE_ECHO_PROBE
     muse_echo_reset(&s_echo_probe);
@@ -2495,6 +2543,12 @@ static void run_call(bool ptt, size_t waking_chunks)
             n = MUSE_AUDIO_CHUNK;
         }
 #endif
+#if MUSE_REPLY_SOUND
+        if (flushed || (s_delayed && (c.hung_up || (ptt && (c.held || c.release_until))))) {
+            reply_begin(s_profile);
+        }
+        reply_shape(out, n);
+#endif
         if (flushed) {
             caption_until = 0;
             reply_turn = false;   /* the reply talked over (or tapped away) is over */
@@ -2511,7 +2565,18 @@ static void run_call(bool ptt, size_t waking_chunks)
             muse_vc_peak(out, n) >= MUSE_VC_AUDIBLE_PEAK) {
             reply_turn = true;   /* a reply with no words yet, or none at all, is one too */
         }
-        esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
+        const int16_t *playout = n ? out : silence;
+#if MUSE_REPLY_SOUND
+        /* Keep network read counts unchanged. Use the first empty block
+         * for the tail instead of adding an extra write to the call loop. */
+        if (!n && s_delayed) {
+            memset(out, 0, sizeof(out));
+            muse_spk_dsp_process(&s_reply_dsp, out, MUSE_AUDIO_CHUNK);
+            s_delayed = false;
+            playout = out;
+        }
+#endif
+        esp_err_t written = muse_audio_write(playout, n ? n : MUSE_AUDIO_CHUNK);
 #if CONFIG_MUSE_S3_CONVERSATION
         bool sound=false;
         if (written==ESP_OK && muse_settings_speaker_on() && !muse_motion_quiet()) {
@@ -2630,12 +2695,19 @@ static void run_call(bool ptt, size_t waking_chunks)
             if (stop || atomic_load(&s_shutdown)) break;
             bool flushed;
             size_t n = muse_voice_call_read(out, MUSE_AUDIO_CHUNK, &flushed);
+#if MUSE_REPLY_SOUND
+            if (flushed) reply_begin(s_profile);
+            reply_shape(out, n);
+#endif
             if (!n) break;
             muse_state_set_level(0);
             call_view(MUSE_VOICE_VIEW_SPEAKING);
             muse_state_set_level(muse_audio_level(out, n));
             muse_audio_write(out, n);
         }
+#if MUSE_REPLY_SOUND
+        reply_finish();
+#endif
     }
     muse_audio_write(silence, MUSE_AUDIO_CHUNK);
 #if CONFIG_MUSE_S3_CONVERSATION
@@ -3131,13 +3203,30 @@ static void voice_task(void *arg)
                 pre_reset();
             }
             if (s_mp3test) {
+#if MUSE_REPLY_SOUND
+                unsigned choice = atomic_exchange(&s_mp3test, 0) - 1;
+                reply_begin(choice);
+#else
                 s_mp3test = false;
+#endif
                 muse_wakeword_set_playback(true);
                 int16_t *pcm = NULL;
                 size_t n = muse_hatch_mp3_selftest(&pcm);
+#if MUSE_REPLY_SOUND
+                printf("@speech.start %u %u\n", choice, (unsigned)n);
+#endif
                 for (size_t i = 0; i < n; i += MUSE_AUDIO_CHUNK) {
-                    muse_audio_write(pcm + i, n - i < MUSE_AUDIO_CHUNK ? n - i : MUSE_AUDIO_CHUNK);
+                    size_t frames = n - i < MUSE_AUDIO_CHUNK ? n - i : MUSE_AUDIO_CHUNK;
+#if MUSE_REPLY_SOUND
+                    reply_shape(pcm + i, frames);
+#endif
+                    muse_audio_write(pcm + i, frames);
                 }
+#if MUSE_REPLY_SOUND
+                reply_finish();
+                printf("@speech.end %u\n", choice);
+                fflush(stdout);
+#endif
                 free(pcm);
                 muse_wakeword_set_playback(false);
                 pre_reset();
@@ -3553,10 +3642,23 @@ void muse_voice_request_loopback(void)
     muse_state_nudge();
 }
 
+#if MUSE_REPLY_SOUND
+void muse_voice_preview(unsigned profile)
+{
+    if (profile >= MUSE_REPLY_COUNT || !muse_settings_speaker_on() || !muse_settings_volume() ||
+        muse_state_mode(NULL) != MUSE_MODE_IDLE || muse_voice_in_call()) return;
+    atomic_store(&s_mp3test, profile + 1);
+    muse_state_nudge();
+}
+#endif
 void muse_voice_request_mp3test(void)
 {
+#if MUSE_REPLY_SOUND
+    muse_voice_preview(muse_settings_reply_sound());
+#else
     s_mp3test = true;
     muse_state_nudge();
+#endif
 }
 
 bool muse_voice_resting(void)

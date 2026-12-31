@@ -84,6 +84,9 @@ static atomic_bool s_conversation;
 static atomic_bool s_auto_check;
 #endif
 static atomic_bool s_greeting = true;
+#if MUSE_REPLY_SOUND
+static atomic_uint s_reply_sound;
+#endif
 #endif
 #if CONFIG_MUSE_MOTION_GESTURES
 #if CONFIG_MUSE_SCREEN_ROTATION
@@ -236,6 +239,11 @@ esp_err_t muse_settings_init(void)
     load_u8("avatar_src_v1", &b);
     atomic_store(&s_avatar_source, b == MUSE_AVATAR_PERSONAL ? b : MUSE_AVATAR_BUILTIN);
 #endif
+#if MUSE_REPLY_SOUND
+    b = MUSE_REPLY_ORIGINAL;
+    load_u8("reply_sound", &b);
+    atomic_store(&s_reply_sound, b < MUSE_REPLY_COUNT ? b : MUSE_REPLY_ORIGINAL);
+#endif
     load_u8("volume", &s.volume);
     if (nvs_get_u8(s_nvs, "speaker", &b) == ESP_OK) {
         s.speaker_on = b;
@@ -369,6 +377,15 @@ static void token_changed(bool stored)
     }
 }
 
+#if MUSE_REPLY_SOUND
+unsigned muse_settings_reply_sound(void) { return atomic_load(&s_reply_sound); }
+void muse_settings_set_reply_sound(unsigned profile)
+{
+    if (profile >= MUSE_REPLY_COUNT) return;
+    atomic_store(&s_reply_sound, profile);
+    save_u8("reply_sound", profile);
+}
+#endif
 int muse_settings_volume(void) { return s.volume; }
 bool muse_settings_speaker_on(void) { return s.speaker_on; }
 int muse_settings_mic_gain(void) { return s.mic_gain; }

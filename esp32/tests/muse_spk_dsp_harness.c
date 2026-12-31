@@ -82,6 +82,22 @@ static void stats_line(muse_spk_dsp_t *d)
 int main(int argc, char **argv)
 {
     const char *c = argc > 1 ? argv[1] : "";
+    if (!strcmp(c, "reply") && argc == 3) {
+        muse_spk_dsp_t d;
+        int16_t pcm[320];
+        bool process = muse_spk_reply_init(&d, (unsigned)atoi(argv[2]));
+        size_t n;
+        while ((n = fread(pcm, sizeof(*pcm), 320, stdin)) != 0) {
+            if (process) muse_spk_dsp_process(&d, pcm, n);
+            if (fwrite(pcm, sizeof(*pcm), n, stdout) != n) return 1;
+        }
+        if (process) {
+            memset(pcm, 0, sizeof(pcm));
+            muse_spk_dsp_process(&d, pcm, MUSE_SPK_DSP_LOOKAHEAD);
+            if (fwrite(pcm, sizeof(*pcm), MUSE_SPK_DSP_LOOKAHEAD, stdout) != MUSE_SPK_DSP_LOOKAHEAD) return 1;
+        }
+        return ferror(stdin) || ferror(stdout);
+    }
     if (!strcmp(c, "torture") && argc == 8) {  /* torture SEED  HPF THR RATIO MAKEUP CEIL: loud mixed signals, the peak */
         muse_spk_dsp_cfg_t cfg;
         cfg_from(&cfg, argv + 3);

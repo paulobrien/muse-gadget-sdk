@@ -22,6 +22,12 @@
 
 #include "esp_err.h"
 #include "sdkconfig.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_HATCH
+#define MUSE_REPLY_SOUND 1
+#include "muse_spk_dsp.h"
+unsigned muse_settings_reply_sound(void);
+void muse_settings_set_reply_sound(unsigned profile);
+#endif
 #if CONFIG_MUSE_UI_THEME
 #include "muse_theme_policy.h"
 #endif

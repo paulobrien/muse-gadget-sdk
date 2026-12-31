@@ -119,6 +119,31 @@ void muse_spk_dsp_init(muse_spk_dsp_t *d, const muse_spk_dsp_cfg_t *c, int rate)
     d->rmin_age = 0;
 }
 
+bool muse_spk_reply_init(muse_spk_dsp_t *d, unsigned profile)
+{
+    if (profile == MUSE_REPLY_ORIGINAL || profile >= MUSE_REPLY_COUNT) return false;
+    bool boost = profile == MUSE_REPLY_BOOST;
+    muse_spk_dsp_cfg_t c = {
+        .thr_db = boost ? -28 : -23, .ratio = boost ? 2.8f : 1.8f,
+        .makeup_db = boost ? 17 : 9, .attack_ms = 4, .release_ms = 110,
+        .ceil_db = -2, .lim_release_ms = 60,
+    };
+    muse_spk_dsp_init(d, &c, 16000);
+    /* Use the two available sections for a gentle bass cut and a broad
+     * consonant lift. Keep both in float ahead of the peak limiter. */
+    hpf_biquad(d->b[0], boost ? 300 : 220, 0.70710678, d->rate);
+    double w = 2 * M_PI * 3100 / d->rate;
+    double a = pow(10, (boost ? 4.0 : 3.0) / 40);
+    double alpha = sin(w) / (2 * 0.85), a0 = 1 + alpha / a;
+    float *b = d->b[1];
+    b[0] = (1 + alpha * a) / a0;
+    b[1] = b[3] = -2 * cos(w) / a0;
+    b[2] = (1 - alpha * a) / a0;
+    b[4] = (1 - alpha / a) / a0;
+    d->nbq = 2;
+    return true;
+}
+
 void muse_spk_dsp_reset(muse_spk_dsp_t *d)
 {
     muse_spk_dsp_cfg_t c = d->cfg;
