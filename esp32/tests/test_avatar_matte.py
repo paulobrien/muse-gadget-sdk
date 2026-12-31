@@ -31,6 +31,21 @@ static void outlined(void) {
  memcpy(original,pixels,sizeof(pixels));
 }
 int main(void) {
+ outlined();
+ assert(muse_avatar_binary_mask(pixels,16,16,alpha));
+ assert(alpha[0]==0 && alpha[6*16+6]==255 && alpha[4*16+4]==255);
+ assert(!memcmp(pixels,original,sizeof(pixels)));
+ pixels[0]=0;assert(!muse_avatar_binary_mask(pixels,16,16,alpha));
+ memset(pixels,0xff,sizeof(pixels));assert(!muse_avatar_binary_mask(pixels,16,16,alpha));
+ for(unsigned i=0;i<256;i++)assert(alpha[i]==255);
+ static uint16_t still[224*224];static uint8_t small[224*224],full[224*224];static uint32_t fifo[224*224];
+ for(int k=0;k<8;k++) {
+  memset(still,0xff,sizeof(still));
+  for(int y=1;y<223;y++)for(int x=1;x<223;x++)if(rand()%8<=k)still[y*224+x]=0;
+  assert(muse_avatar_binary_mask(still,224,224,small));
+  assert(muse_avatar_white_mask(still,224,224,full,fifo,224*224,NULL));
+  assert(!memcmp(small,full,sizeof(small)));
+ }
  muse_avatar_matte_stats_t stats;outlined();
  assert(muse_avatar_white_candidate(pixels,16,16));
  assert(muse_avatar_white_mask(pixels,16,16,alpha,queue,256,&stats));assert(stats.applied && stats.removed==192);
@@ -152,7 +167,16 @@ int main(void) {
  publish(fresh());assert(muse_avatar_image_alpha(held)[6*16+6]==255);muse_avatar_release(held);publish(NULL);assert(!live && !objects);
  fail_object=true;assert(!fresh() && !live && !objects);
  for(unsigned failure=1;failure<=3;failure++) {
-  fail_at=calls+1+failure;image=fresh();assert(image && image->matte_pending && !image->alpha && image->view.data.pixels==image->raw_pixels);
+  fail_at=calls+1+failure;image=fresh();
+#if CONFIG_MUSE_ENHANCED_UI
+  if(failure>1) {
+   assert(image && !image->matte_pending && image->alpha && !image->alpha[0] && image->alpha[6*16+6]==255);
+   assert(image->view.data.pixels==image->raw_pixels && image->raw_pixels[0]==0xffff);
+   publish(image);held=muse_avatar_acquire();assert(held);muse_avatar_release(held);
+   fail_at=0;publish(NULL);assert(!live && !objects);continue;
+  }
+#endif
+  assert(image && image->matte_pending && !image->alpha && image->view.data.pixels==image->raw_pixels);
   image->pixel_key_valid=true;memset(image->pixel_key,0x23,32);publish(image);fail_at=0;
   assert(retry_matte(atomic_load(&s_generation)) && s_image->alpha && !s_image->matte_pending);
   assert(s_image->pixel_key_valid && s_image->pixel_key[0]==0x23 && s_image->raw_pixels[0]==0xffff);
@@ -160,13 +184,20 @@ int main(void) {
  }
  for(unsigned failure=1;failure<=3;failure++) {
   fail_at=calls+2;image=fresh();assert(image && image->matte_pending);publish(image);
+#if CONFIG_MUSE_ENHANCED_UI
+  assert(!muse_avatar_acquire());
+  if(failure>1) {
+   fail_at=calls+failure;assert(retry_matte(atomic_load(&s_generation)) && s_image->alpha && !s_image->alpha[0]);
+   fail_at=0;publish(NULL);assert(!live && !objects);continue;
+  }
+#endif
   fail_at=calls+failure;assert(!retry_matte(atomic_load(&s_generation)) && s_image==image && image->matte_pending);
   fail_at=0;assert(retry_matte(atomic_load(&s_generation)));publish(NULL);assert(!live && !objects);
  }
  fail_at=calls+2;image=fresh();assert(image && image->matte_pending);publish(image);fail_at=0;
- held=muse_avatar_acquire();assert(held);unsigned generation=atomic_load(&s_generation);invalidate_at=calls+1;
+ held=muse_avatar_acquire();assert((held==NULL)==CONFIG_MUSE_ENHANCED_UI);unsigned generation=atomic_load(&s_generation);invalidate_at=calls+1;
  assert(!retry_matte(generation) && s_image==image && !muse_avatar_acquire());invalidate_at=0;
- assert(held->data.pixels[0]==0xffff);muse_avatar_release(held);publish(NULL);assert(!live && !objects);
+ assert(!held || held->data.pixels[0]==0xffff);muse_avatar_release(held);publish(NULL);assert(!live && !objects);
  atomic_store(&s_binding_blocked,false);
  uint16_t frame_pixels[4]={0};muse_avatar_image_t frame={.data={frame_pixels,2,2},.release=frame_release};
  assert(!muse_avatar_image_alpha(&frame));muse_avatar_release(&frame);assert(frame_releases==1);
@@ -196,9 +227,10 @@ class AvatarMatte(unittest.TestCase):
                'static bool matte_image(', 'static bool cancelled(', 'static bool cache_proceed(', 'static bool cache_write(',
                'static bool retry_matte(')
         body='\n'.join(function(source,name) for name in names)
-        self.compile_run(LIFETIME+image_type+'\nstatic image_t *s_image;\n'+body+LIFE_MAIN,
+        for enhanced in (0,1):
+            self.compile_run(LIFETIME+image_type+'\nstatic image_t *s_image;\n'+body+LIFE_MAIN,
                          [MUSE/'muse_avatar_matte.c',MUSE/'muse_pixel_art.c'],
-                         '#define CONFIG_MUSE_AVATAR_WHITE_MATTE 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
+                         f'#define CONFIG_MUSE_ENHANCED_UI {enhanced}\n#define CONFIG_MUSE_AVATAR_WHITE_MATTE 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
 
     def test_actual_cache_load_backoff_is_not_marked_done_after_failure(self):
         source=(ROOT/'main/avatar_sync.c').read_text()

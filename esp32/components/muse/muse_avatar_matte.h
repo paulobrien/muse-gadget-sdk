@@ -19,6 +19,9 @@ bool muse_avatar_white_candidate(const uint16_t *pixels,int width,int height);
 bool muse_avatar_white_mask(const uint16_t *pixels,int width,int height,
                             uint8_t *alpha,uint32_t *queue,size_t queue_entries,
                             muse_avatar_matte_stats_t *stats);
+/* Low-memory fallback for a still. Use the output bytes as a traversal
+ * stack. Only the border-connected background changes, with hard edges. */
+bool muse_avatar_binary_mask(const uint16_t *pixels,int width,int height,uint8_t *alpha);
 /* Remove white edge contamination after the complete mask is known. RGB stays
  * unpremultiplied; the renderer composites it with A8 over its actual canvas. */
 void muse_avatar_matte_decontaminate(uint16_t *pixels,const uint8_t *alpha,size_t count);

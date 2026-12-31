@@ -365,7 +365,13 @@ const muse_avatar_image_t *muse_avatar_acquire(void) {
     image_t *image = NULL;
     portENTER_CRITICAL(&s_image_guard);
     if (muse_avatar_source() == MUSE_AVATAR_PERSONAL && !atomic_load(&s_binding_blocked) && s_image) {
-        image = s_image; image->refs++;
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_WHITE_MATTE && CONFIG_MUSE_AVATAR_ANIMATIONS
+        /* No room even for a mask. Keep the built-in face until retry. */
+        if (!s_image->matte_pending)
+#endif
+        {
+            image = s_image; image->refs++;
+        }
     }
     portEXIT_CRITICAL(&s_image_guard);
     return image ? &image->view : NULL;
@@ -432,7 +438,17 @@ static bool matte_image(image_t *image) {
     bool masked = queue && muse_avatar_white_mask(raw, w, h, alpha, queue, count, &stats);
     muse_webp_free(queue);
     uint16_t *display = masked && stats.applied ? muse_webp_malloc(count * 2) : NULL;
-    if (!masked || (stats.applied && !display)) { muse_webp_free(alpha); image->matte_pending = true; return false; }
+    if (!masked || (stats.applied && !display)) {
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+        /* The waking transition can briefly show this still. If PSRAM is
+         * fragmented, the mask alone suffices for an opaque foreground. */
+        if (alpha && muse_avatar_binary_mask(raw, w, h, alpha)) {
+            image->alpha = alpha;
+            return true;
+        }
+#endif
+        muse_webp_free(alpha); image->matte_pending = true; return false;
+    }
     if (!stats.applied) { muse_webp_free(alpha); return true; }
     memcpy(display, raw, count * 2); muse_avatar_matte_decontaminate(display, alpha, count);
     image->view.data.pixels = display; image->alpha = alpha;

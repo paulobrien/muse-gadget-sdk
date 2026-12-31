@@ -43,6 +43,40 @@ static unsigned neighbors(size_t i,int w,int h,size_t out[4]) {
     if(y+1<(size_t)h)out[n++]=i+w;
     return n;
 }
+bool muse_avatar_binary_mask(const uint16_t *p,int w,int h,uint8_t *a) {
+    if(!a || !muse_avatar_white_candidate(p,w,h))return false;
+    size_t count=(size_t)w*h,removed=0;
+    memset(a,255,count);
+    /* A visited byte holds the step back to its parent until we leave it.
+     * No recursion, no heap, no change to the raw/cache pixels. */
+    const int step[5]={-1,1,-w,w,0};
+    for(int start=0;start<w*h;start++) {
+        if(start>=w && start<w*(h-1) && start%w && start%w!=w-1)continue;
+        if(a[start]!=255 || !white(p[start]))continue;
+        int i=start;
+        a[i]=4;
+        for(;;) {
+            int dir=0;
+            for(;dir<4;dir++) {
+                int j=i+step[dir];
+                if(j<0 || j>=w*h || (dir==0 && i%w==0) || (dir==1 && i%w==w-1))continue;
+                if(a[j]==255 && white(p[j])) {
+                    a[j]=(uint8_t)(dir^1);
+                    i=j;
+                    break;
+                }
+            }
+            if(dir<4)continue;
+            unsigned back=a[i];
+            a[i]=0;
+            removed++;
+            if(back==4)break;
+            i+=step[back];
+        }
+    }
+    if(removed==count) {memset(a,255,count);return false;}
+    return true;
+}
 bool muse_avatar_white_mask(const uint16_t *p,int w,int h,uint8_t *a,
                             uint32_t *queue,size_t capacity,muse_avatar_matte_stats_t *stats) {
     if(stats)*stats=(muse_avatar_matte_stats_t){0};
