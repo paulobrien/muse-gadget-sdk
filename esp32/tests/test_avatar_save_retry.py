@@ -66,6 +66,7 @@ static void log_args(const char *fmt, ...) { (void)fmt; }   /* evaluated, not pr
 #define ESP_LOGI(tag, ...) ((void)(tag), log_args(__VA_ARGS__))
 #define ESP_LOGW(tag, ...) ((void)(tag), log_args(__VA_ARGS__))
 #define AVATAR_PEAK (1536 * 1024)
+#define LOCAL_STILL_EDGE AVATAR_WEBP_MAX_EDGE
 #define CACHE_A SLOTS "/a.dat"
 #define CACHE_B SLOTS "/b.dat"
 #define CACHE_META SLOTS "/metadata.dat"
