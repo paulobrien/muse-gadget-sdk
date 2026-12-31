@@ -93,6 +93,16 @@ static void select_option(lv_event_t *e)
     muse_state_nudge();
 }
 
+/* Use the same surface and accent keys as Settings so the palette can
+ * change in place, including while a question is on screen. */
+static void style_button(lv_obj_t *button, bool selected)
+{
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_set_style_border_width(button, 0, 0);
+    muse_theme_set_style_bg_color(button, lv_color_hex(selected ? 0x51329a : 0x2e2552), 0);
+    muse_theme_set_style_bg_color(button, lv_color_hex(0x51329a), LV_STATE_PRESSED);
+}
+
 static lv_obj_t *label(lv_obj_t *parent, const char *text)
 {
     lv_obj_t *obj = lv_label_create(parent);
@@ -100,7 +110,7 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text)
     lv_obj_set_width(obj, lv_pct(100));
     lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_font(obj, s_font, 0);
-    muse_theme_set_style_text_color(obj, lv_color_hex(0xf0edf8), 0);
+    muse_theme_set_style_text_color(obj, lv_color_hex(0xf2efff), 0);
     return obj;
 }
 
@@ -113,13 +123,13 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     lv_obj_set_size(s_open, LV_SIZE_CONTENT, 36);
     lv_obj_align(s_open, LV_ALIGN_TOP_MID, 0, height > 300 ? 54 : 22);
     lv_obj_add_event_cb(s_open, open_options, LV_EVENT_CLICKED, NULL);
-    lv_obj_set_style_bg_opa(s_open, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_shadow_width(s_open, 0, 0);
-    lv_obj_set_style_border_width(s_open, 0, 0);
+    style_button(s_open, false);
+    lv_obj_set_style_pad_ver(s_open, 0, 0);
     /* A percent-width child in a content-width button creates a sizing cycle
      * and collapses the control to a small blank square on the device. */
     lv_obj_t *open_label = label(s_open, "Options");
     lv_obj_set_width(open_label, LV_SIZE_CONTENT);
+    lv_obj_center(open_label);
     lv_obj_add_flag(s_open, LV_OBJ_FLAG_HIDDEN);
 
     /* A separate top-layer object owns touches; its gestures never bubble to
@@ -149,7 +159,7 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     lv_obj_center(card);
     muse_theme_set_style_bg_color(card, lv_color_hex(0x1a1530), 0);
     lv_obj_set_style_border_width(card, 1, 0);
-    muse_theme_set_style_border_color(card, lv_color_hex(0x8c6ed4), 0);
+    muse_theme_set_style_border_color(card, lv_color_hex(0xa77dff), 0);
     lv_obj_set_style_radius(card, 18, 0);
     lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_set_style_outline_width(card, 0, 0);
@@ -164,14 +174,14 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
         lv_obj_set_size(back, 104, 44);
         lv_obj_align(back, LV_ALIGN_TOP_LEFT, 6, 6);
         lv_obj_set_style_pad_all(back, 0, 0);
-        lv_obj_set_style_shadow_width(back, 0, 0);
-        muse_theme_set_style_bg_color(back, lv_color_hex(0x302642), 0);
+        style_button(back, false);
         lv_obj_t *caption = label(back, LV_SYMBOL_LEFT " Back");
         lv_obj_set_width(caption, LV_SIZE_CONTENT);
         lv_obj_center(caption);
         lv_obj_add_event_cb(back, back_clicked, LV_EVENT_CLICKED, NULL);
 
         s_count = label(card, "");
+        muse_theme_set_style_text_color(s_count, lv_color_hex(0xa77dff), 0);
         lv_obj_set_width(s_count, LV_SIZE_CONTENT);
         lv_obj_align(s_count, LV_ALIGN_TOP_RIGHT, -14, (56 - lv_font_get_line_height(font)) / 2);
         s_panel = lv_obj_create(card);
@@ -208,7 +218,7 @@ void muse_options_ui_tick(bool available)
                 lv_obj_set_width(button, lv_pct(100));
                 lv_obj_set_height(button, LV_SIZE_CONTENT);
                 lv_obj_set_style_min_height(button, 44, 0);
-                muse_theme_set_style_bg_color(button, lv_color_hex(i == s_view->selected ? 0x67508e : 0x302642), 0);
+                style_button(button, i == s_view->selected);
                 label(button, s_view->labels[i]);
                 lv_obj_add_event_cb(button, select_option, LV_EVENT_ALL, (void *)(intptr_t)i);
                 if (s_view->status != MUSE_OPTIONS_READY) lv_obj_add_state(button, LV_STATE_DISABLED);
