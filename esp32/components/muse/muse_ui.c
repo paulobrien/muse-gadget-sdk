@@ -280,6 +280,7 @@ static int s_canvas_px;     /* Muse's size on screen */
 static int s_dy;            /* full layout: offset from a 466 px tall screen */
 static lv_indev_t *s_indev;
 static lv_obj_t *s_tv;
+static bool s_dark;
 static bool s_swipe_enabled = true;
 static bool s_touch_talk_down;
 static volatile bool s_volume_swiping;   /* input task: suppress screen-hold PTT */
@@ -1005,7 +1006,6 @@ static int s_ring_value = -1;
 static uint32_t s_caption_version;
 static float s_next_power_update;
 static float s_next_settings_tick;
-static bool s_dark;
 static int s_brightness = -1;       /* last applied */
 static int s_preview_brightness = -1;
 static int s_shown_page = -1;
