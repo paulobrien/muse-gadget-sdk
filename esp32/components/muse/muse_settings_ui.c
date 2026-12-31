@@ -2116,7 +2116,7 @@ static void set_val(lv_obj_t *l, const char *fmt, int v)
 
 #if MUSE_REPLY_SOUND
 static lv_obj_t *s_sound_profile;
-static const char *const reply_names[MUSE_REPLY_COUNT] = { "Original", "Clear", "Boost" };
+static const char *const reply_names[MUSE_REPLY_COUNT] = { "Original", "Clear", "Boost", "Smooth" };
 
 static void on_reply_sound(lv_event_t *e)
 {

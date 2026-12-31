@@ -122,18 +122,34 @@ void muse_spk_dsp_init(muse_spk_dsp_t *d, const muse_spk_dsp_cfg_t *c, int rate)
 bool muse_spk_reply_init(muse_spk_dsp_t *d, unsigned profile)
 {
     if (profile == MUSE_REPLY_ORIGINAL || profile >= MUSE_REPLY_COUNT) return false;
-    bool boost = profile == MUSE_REPLY_BOOST;
-    muse_spk_dsp_cfg_t c = {
-        .thr_db = boost ? -28 : -23, .ratio = boost ? 2.8f : 1.8f,
-        .makeup_db = boost ? 17 : 9, .attack_ms = 4, .release_ms = 110,
-        .ceil_db = -2, .lim_release_ms = 60,
+    static const struct {
+        muse_spk_dsp_cfg_t dynamics;
+        double cutoff, center, gain;
+    } presets[MUSE_REPLY_COUNT] = {
+        [MUSE_REPLY_CLEAR] = {
+            { .thr_db = -23, .ratio = 1.8f, .makeup_db = 9, .attack_ms = 4,
+              .release_ms = 110, .ceil_db = -2, .lim_release_ms = 60 },
+            220, 3100, 3
+        },
+        [MUSE_REPLY_BOOST] = {
+            { .thr_db = -28, .ratio = 2.8f, .makeup_db = 17, .attack_ms = 4,
+              .release_ms = 110, .ceil_db = -2, .lim_release_ms = 60 },
+            300, 3100, 4
+        },
+        /* Reduce cone excursion and leave more amplifier headroom on peaks.
+         * A smaller, lower presence lift keeps the sibilants in check. */
+        [MUSE_REPLY_SMOOTH] = {
+            { .thr_db = -26, .ratio = 2.4f, .makeup_db = 15, .attack_ms = 2,
+              .release_ms = 150, .ceil_db = -5, .lim_release_ms = 60 },
+            350, 2400, 1.5
+        },
     };
-    muse_spk_dsp_init(d, &c, 16000);
+    muse_spk_dsp_init(d, &presets[profile].dynamics, 16000);
     /* Use the two available sections for a gentle bass cut and a broad
      * consonant lift. Keep both in float ahead of the peak limiter. */
-    hpf_biquad(d->b[0], boost ? 300 : 220, 0.70710678, d->rate);
-    double w = 2 * M_PI * 3100 / d->rate;
-    double a = pow(10, (boost ? 4.0 : 3.0) / 40);
+    hpf_biquad(d->b[0], presets[profile].cutoff, 0.70710678, d->rate);
+    double w = 2 * M_PI * presets[profile].center / d->rate;
+    double a = pow(10, presets[profile].gain / 40);
     double alpha = sin(w) / (2 * 0.85), a0 = 1 + alpha / a;
     float *b = d->b[1];
     b[0] = (1 + alpha * a) / a0;

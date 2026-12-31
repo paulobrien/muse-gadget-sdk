@@ -90,7 +90,12 @@ typedef struct {
 void muse_spk_dsp_init(muse_spk_dsp_t *d, const muse_spk_dsp_cfg_t *c, int rate);
 /* 16 kHz replies only. False selects a bit-exact bypass with no delay.
  * Use this initializer again on interruption to restore the presence EQ. */
-enum { MUSE_REPLY_ORIGINAL, MUSE_REPLY_CLEAR, MUSE_REPLY_BOOST, MUSE_REPLY_COUNT };
+/* Stored in NVS. Keep existing numbers when adding a profile. */
+enum {
+    MUSE_REPLY_ORIGINAL = 0, MUSE_REPLY_CLEAR = 1, MUSE_REPLY_BOOST = 2,
+    MUSE_REPLY_SMOOTH = 3, MUSE_REPLY_COUNT
+};
+#define MUSE_REPLY_DEFAULT MUSE_REPLY_BOOST
 bool muse_spk_reply_init(muse_spk_dsp_t *d, unsigned profile);
 /* Starts afresh with the same settings: filters, detector, gain and look-ahead emptied (what it held is gone). */
 void muse_spk_dsp_reset(muse_spk_dsp_t *d);

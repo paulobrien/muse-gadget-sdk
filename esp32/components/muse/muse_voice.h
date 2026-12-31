@@ -90,7 +90,8 @@ void muse_voice_request_loopback(void);
 
 /* Bench test: decodes and plays a built-in MP3 reply. */
 void muse_voice_request_mp3test(void);
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_HATCH
+#if (CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_18) && \
+    CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_HATCH
 void muse_voice_preview(unsigned profile);
 #endif
 

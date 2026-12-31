@@ -3796,7 +3796,9 @@ static void serial_task(void *arg)
             char none[1];   /* no room: the line is read and dropped */
             bool whole = read_line(line ? line : none, line ? SERIAL_LINE : sizeof(none));
 #if MUSE_REPLY_SOUND
-            if (line && whole && !strncmp(line, "speech.preview=", 15) &&
+            if (line && whole && !strcmp(line, "speech.status")) {
+                printf("@speech.profile %u\n", muse_settings_reply_sound());
+            } else if (line && whole && !strncmp(line, "speech.preview=", 15) &&
                 line[15] >= '0' && line[15] < '0' + MUSE_REPLY_COUNT && !line[16]) {
                 muse_voice_preview(line[15] - '0');
             } else

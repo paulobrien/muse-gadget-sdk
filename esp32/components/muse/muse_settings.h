@@ -22,7 +22,8 @@
 
 #include "esp_err.h"
 #include "sdkconfig.h"
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_HATCH
+#if (CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_18) && \
+    CONFIG_MUSE_S3_CONVERSATION && CONFIG_MUSE_HATCH
 #define MUSE_REPLY_SOUND 1
 #include "muse_spk_dsp.h"
 unsigned muse_settings_reply_sound(void);

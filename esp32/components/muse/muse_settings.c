@@ -85,7 +85,7 @@ static atomic_bool s_auto_check;
 #endif
 static atomic_bool s_greeting = true;
 #if MUSE_REPLY_SOUND
-static atomic_uint s_reply_sound;
+static atomic_uint s_reply_sound = MUSE_REPLY_DEFAULT;
 #endif
 #endif
 #if CONFIG_MUSE_MOTION_GESTURES
@@ -240,9 +240,10 @@ esp_err_t muse_settings_init(void)
     atomic_store(&s_avatar_source, b == MUSE_AVATAR_PERSONAL ? b : MUSE_AVATAR_BUILTIN);
 #endif
 #if MUSE_REPLY_SOUND
-    b = MUSE_REPLY_ORIGINAL;
-    load_u8("reply_sound", &b);
-    atomic_store(&s_reply_sound, b < MUSE_REPLY_COUNT ? b : MUSE_REPLY_ORIGINAL);
+    if (nvs_get_u8(s_nvs, "reply_sound", &b) != ESP_OK || b >= MUSE_REPLY_COUNT) {
+        b = MUSE_REPLY_DEFAULT;
+    }
+    atomic_store(&s_reply_sound, b);
 #endif
     load_u8("volume", &s.volume);
     if (nvs_get_u8(s_nvs, "speaker", &b) == ESP_OK) {
