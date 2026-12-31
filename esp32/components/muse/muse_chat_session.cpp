@@ -2004,10 +2004,34 @@ static size_t whole_chars(const char *s, size_t n)
     return c >= 0xc0 && n - (lead - 1) < need ? lead - 1 : n;
 }
 
+/* The session task writes. Keep published addresses stable for the display
+ * and reuse only as many slots as have actually been occupied. */
+#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+static std::atomic<char *> s_reply_slots[MAX_MSGS]{};
+#endif
+static char *message_text(int i)
+{
+#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+    return s_reply_slots[i].load();
+#else
+    return s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+#endif
+}
+
 static void append_visible(msg_t &m, const char *text, size_t add)
 {
-    if (s_turn.texts) {
-        char *full = s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX;
+    const int slot = (int)(&m - s_turn.msgs);
+    char *full = message_text(slot);
+#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+    if (!full && !m.len && add) {
+        full = static_cast<char *>(heap_caps_malloc(TEXT_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (full) {
+            full[0] = 0;
+            s_reply_slots[slot].store(full);
+        } else muse_review_unavailable();
+    }
+#endif
+    if (full) {
         if (!m.len) {
             full[0] = '\0';
         }
@@ -2100,8 +2124,8 @@ static void show_reply_start(const msg_t &m)
 {
     if (!m.len) return;
     char line[EV_TEXT];
-    if (s_turn.texts) {
-        if (!muse_hatch_caption_at(s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX, 0, line, sizeof(line))) {
+    if (const char *full = message_text((int)(&m - s_turn.msgs))) {
+        if (!muse_hatch_caption_at(full, 0, line, sizeof(line))) {
             return;
         }
     } else {
@@ -2142,8 +2166,8 @@ static void forget_reply_text(int i)
     m.tail[0] = '\0';
     m.marker_prefix = 0;
     m.inside_marker = m.closing_bracket = false;
-    if (s_turn.texts) {
-        s_turn.texts[i * TEXT_MAX] = '\0';
+    if (char *full = message_text(i)) {
+        full[0] = '\0';
     }
     if (!s_reply_shown[0]) {
         return;
@@ -2210,7 +2234,7 @@ static void message_done(int i, const char *final_text, bool row = false)
             message_done(i, final_text, true);
             if (m.tts == TTS_ACTIVE && s_turn.silent && s_turn.tts_msg == i) {
                 /* Still in its old pacing slot: a fresh one for this text, from now. */
-                size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
+                size_t shown = message_text(i) ? CAPTION_LEN(message_text(i)) : m.len;
                 m.pcm_start = s_turn.pcm_out;
                 m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
             }
@@ -2237,7 +2261,7 @@ static void message_done(int i, const char *final_text, bool row = false)
     /* Keep complete final text, rather than the 1 KB automatic-caption copy.
      * turn_detach()'s own "working on it" notice isn't an answer: keep the last one. */
     const char *review = final_text && final_text[0] ? final_text
-        : m.len && s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+        : m.len ? message_text(i) : nullptr;
     bool review_truncated = !(final_text && final_text[0]) && review && m.len > strlen(review);
     if (strcmp(m.id, "local-notice")) {
         char *visible = nullptr;
@@ -2250,7 +2274,7 @@ static void message_done(int i, const char *final_text, bool row = false)
             if (visible) {
                 review = visible;
             } else {
-                review = m.len && s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+                review = m.len ? message_text(i) : nullptr;
                 review_truncated = true;
             }
         }
@@ -2702,7 +2726,7 @@ static void on_event(cJSON *line)
 #endif
         /* Emptied by this event, or before and not given text again by a row since: its text is no question. */
         bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
-        const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
+        const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len ? message_text(i)
                                                                                       : nullptr;
         if (muse_options_receive_message(payload, id, text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
@@ -2886,7 +2910,7 @@ static void start_tts(void)
         /*
          * Replies are text, shown at reading pace: silence in place of speech
          * paces the captions and ends the turn. To speak them instead, send
-         * the message's text (s_turn.texts + i * TEXT_MAX, if texts was
+         * the message's text (message_text(i), if storage was
          * allocated; up to TEXT_MAX - 1 bytes) to a TTS API of your choice and
          * play the MP3 it returns. In place of the silence below: keep
          * m.tts = TTS_ACTIVE and s_turn.tts_msg = i, set s_turn.silent = false,
@@ -2902,7 +2926,7 @@ static void start_tts(void)
         /* Paced to the text kept: a reply longer than CAPTION_TEXT shows what
          * was kept at reading pace, not stretched over the whole reply's time
          * (the Watcher keeps the rest for review). */
-        size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
+        size_t shown = message_text(i) ? CAPTION_LEN(message_text(i)) : m.len;
         m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
         m.tts = TTS_ACTIVE;
         s_turn.tts_msg = i;
@@ -3837,7 +3861,9 @@ extern "C" void muse_hatch_start(void)
     s_turn.chunk = static_cast<uint8_t *>(psram_alloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
     s_turn.mp3 = static_cast<uint8_t *>(psram_alloc(MP3_BUF));
     s_turn.note = VOICE_NOTE ? static_cast<uint8_t *>(psram_alloc(NOTE_PART_BYTES)) : nullptr;
-#if CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+    /* Allocated one message at a time in append_visible. */
+#elif CONFIG_MUSE_LATEST_REPLY
     s_turn.texts = static_cast<char *>(heap_caps_malloc(MAX_MSGS * TEXT_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!s_turn.texts) {
         ESP_LOGW(TAG, "latest reply receiver allocation failed");
@@ -4100,7 +4126,7 @@ extern "C" float muse_turn_progress(size_t played, int *message)
     if (message) *message = i;
     if (i < 0) return 0;
     const msg_t &m = s_turn.msgs[i];
-    size_t len = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
+    size_t len = message_text(i) ? CAPTION_LEN(message_text(i)) : m.len;
     uint32_t frames = reply_frames(m, len);
     if (!frames) return 0;
     size_t elapsed = played - m.pcm_start;
@@ -4112,15 +4138,14 @@ extern "C" float muse_turn_progress(size_t played, int *message)
 
 extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
 {
-    if (!s_turn.texts) return false;
     int i = reply_message_at(played);
     const msg_t *m = i >= 0 ? &s_turn.msgs[i] : nullptr;
-    const char *text = i >= 0 ? s_turn.texts + i * TEXT_MAX : nullptr;
+    const char *text = i >= 0 ? message_text(i) : nullptr;
     if (!m) {
         /* Nothing said yet: the reply's opening page, to read while the speech is on its way. */
-        for (int i = 0; i < s_turn.nmsgs && s_turn.texts; i++) {
+        for (int i = 0; i < s_turn.nmsgs; i++) {
             if (s_turn.msgs[i].len) {
-                return muse_hatch_caption_at(s_turn.texts + i * TEXT_MAX, 0, out, cap);
+                return message_text(i) && muse_hatch_caption_at(message_text(i), 0, out, cap);
             }
         }
         if (s_turn.taken_back && cap) {
@@ -4129,6 +4154,7 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
         }
         return false;
     }
+    if (!text) return false;
     size_t len = CAPTION_LEN(text);
     uint32_t frames = reply_frames(*m, len);
     size_t at = frames ? (size_t)((uint64_t)(played - m->pcm_start) * len / frames) : 0;

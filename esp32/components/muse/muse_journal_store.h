@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include "muse_personal.h"
 #include "muse_journal.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+void journal_directory_forget(void);
+#endif
 
 enum { J_PACKET = 25, J_HZ = 50, J_SECTOR_FRAMES = 160, J_SECTORS = 464,
        J_MAX = J_SECTOR_FRAMES * J_SECTORS, J_PART = 40 * J_HZ,

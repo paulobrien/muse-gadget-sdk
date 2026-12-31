@@ -74,6 +74,10 @@ void muse_voice_cancel_shutdown(void);
 /* Wake word: the next record() starts with this audio (copied,
  * whole 20 ms chunks, at most a second) instead of the push-to-talk
  * pre-roll ring, so a hands-free note includes the wake word itself. */
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+/* Borrowed until the press is posted. Storage belongs to the voice task. */
+int16_t *muse_voice_seed_storage(size_t frames);
+#endif
 void muse_voice_seed_preroll(const int16_t *pcm, size_t frames);   /* NULL clears */
 #endif
 

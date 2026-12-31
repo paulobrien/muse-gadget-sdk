@@ -457,7 +457,12 @@ bool muse_voice_ptt_call(void) { return muse_voice_in_call() && atomic_load(&s_p
 #include "muse_s3_timings.h"
 static portMUX_TYPE s_stats_lock=portMUX_INITIALIZER_UNLOCKED;
 enum { HISTORY=16 };
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+static EXT_RAM_BSS_ATTR muse_call_stats_t s_history[HISTORY];
+static muse_call_stats_t s_stats;
+#else
 static muse_call_stats_t s_history[HISTORY],s_stats;
+#endif
 static unsigned s_saved,s_serial;
 
 static void stats_save(void) {
@@ -3822,6 +3827,12 @@ static void voice_task(void *arg)
 }
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+int16_t *muse_voice_seed_storage(size_t frames)
+{
+    return frames == SEED_FRAMES ? s_seed : NULL;
+}
+#endif
 void muse_voice_seed_preroll(const int16_t *pcm, size_t frames)
 {
     if (!s_seed || !pcm) {
@@ -3830,7 +3841,7 @@ void muse_voice_seed_preroll(const int16_t *pcm, size_t frames)
     }
     size_t n = frames < SEED_FRAMES ? frames : SEED_FRAMES;
     n -= n % MUSE_AUDIO_CHUNK;   /* whole chunks only: take() works in chunks */
-    memcpy(s_seed, pcm, n * sizeof(int16_t));
+    if (pcm != s_seed) memcpy(s_seed, pcm, n * sizeof(int16_t));
     s_seed_frames = n;   /* publish after the copy */
 }
 #endif

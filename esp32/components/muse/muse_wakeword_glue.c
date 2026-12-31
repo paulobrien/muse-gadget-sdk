@@ -636,7 +636,12 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
     s_tap = xStreamBufferCreateWithCaps(TAP_CHUNKS * ITEM_BYTES, ITEM_BYTES, MUSE_BIG_CAPS);
     s_hist_slots = heap_caps_malloc(MUSE_WAKEWORD_BACKLOG_CHUNKS * sizeof(*s_hist_slots), MUSE_BIG_CAPS);
     int16_t *pre_storage = heap_caps_malloc(PRE_FRAMES * sizeof(int16_t), MUSE_BIG_CAPS);
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    /* Snapshot straight into the same one-shot seed formerly filled by memcpy. */
+    s_snap = muse_voice_seed_storage(PRE_FRAMES);
+#else
     s_snap = heap_caps_malloc(PRE_FRAMES * sizeof(int16_t), MUSE_BIG_CAPS);
+#endif
     ww_config_t cfg = {
         .sample_rate_hz = MUSE_AUDIO_RATE,
 #if CONFIG_MUSE_WAKEWORD_SENSITIVITY_LOW
@@ -657,7 +662,9 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
         free(s_hist_slots);
         s_hist_slots = NULL;
         free(pre_storage);
+#if !CONFIG_MUSE_SQUARE_BT_VOICE
         free(s_snap);
+#endif
         s_snap = NULL;
         ESP_LOGE(TAG, "no memory for wake word");
         return ESP_ERR_NO_MEM;
@@ -697,7 +704,9 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
         s_hist_slots = NULL;
         free(pre_storage);
         muse_ww_ring_init(&s_pre, NULL, 0);
+#if !CONFIG_MUSE_SQUARE_BT_VOICE
         free(s_snap);
+#endif
         s_snap = NULL;
         return ESP_ERR_NO_MEM;   /* s_started stays false: every hook no-ops */
     }

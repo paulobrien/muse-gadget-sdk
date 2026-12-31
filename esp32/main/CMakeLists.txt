@@ -222,6 +222,13 @@ idf_component_register(
     REQUIRES ${GADGET_REQUIRES}
 )
 
+# Keep infrequent setup and maintenance paths small on the dual-radio build.
+if(CONFIG_MUSE_SQUARE_BT_VOICE)
+    set_property(SOURCE ota.c community_ota.c link_pairing.c wifi_portal.c
+        portal_wire.c portal_server.c config_store.c factory_test.c ble_commands.c
+        APPEND PROPERTY COMPILE_OPTIONS "-Os")
+endif()
+
 if(CONFIG_MUSE_ENHANCED_UI AND CONFIG_LV_USE_QRCODE AND NOT CONFIG_MUSE_GADGET_BLE_STANDALONE)
     target_sources(${COMPONENT_LIB} PRIVATE "wifi_portal.c" "portal_wire.c" "portal_server.c")
     target_add_binary_data(${COMPONENT_LIB} "wifi_portal.html" TEXT)

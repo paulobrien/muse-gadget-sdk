@@ -134,7 +134,14 @@ typedef struct {
     uint8_t authmode;   // the AP's, as heard: a join pins only an AP it can take
 } bssid_cache_entry_t;
 
-static bssid_cache_entry_t s_bssid_cache[MAX_CACHED_SCANS];
+/* Task-only scan results. Keep the radio buffers and locks in internal RAM. */
+#if defined(ESP_PLATFORM) && CONFIG_MUSE_SQUARE_BT_VOICE
+#include "esp_attr.h"
+#define SCAN_RESULTS_ATTR EXT_RAM_BSS_ATTR
+#else
+#define SCAN_RESULTS_ATTR
+#endif
+static SCAN_RESULTS_ATTR bssid_cache_entry_t s_bssid_cache[MAX_CACHED_SCANS];
 static int s_bssid_cache_count = 0;
 
 // The kind of join that takes an AP of this auth mode, as wifi_mgr_connect()'s
@@ -241,7 +248,7 @@ typedef struct {
     uint8_t bssid[6];
     uint32_t name;   // name_hash() of the SSID it broadcast
 } named_ap_t;
-static named_ap_t s_named_aps[SCAN_MAX_RECORDS];
+static SCAN_RESULTS_ATTR named_ap_t s_named_aps[SCAN_MAX_RECORDS];
 static int s_named_count;
 
 static uint32_t name_hash(const char *ssid, size_t max) {   // FNV-1a
@@ -274,7 +281,7 @@ static uint8_t heard_bit(uint8_t authmode) {
 // one heard least recently goes (a scan notes the networks it lists and
 // keeps last). Under s_bssid_lock.
 #define HEARD_MAX (SCAN_MAX_RECORDS + 24)
-static struct { char ssid[SSID_MAX + 1]; uint8_t kinds; uint32_t heard; } s_heard[HEARD_MAX];
+static SCAN_RESULTS_ATTR struct { char ssid[SSID_MAX + 1]; uint8_t kinds; uint32_t heard; } s_heard[HEARD_MAX];
 static int s_heard_count;
 static uint32_t s_heard_seq;
 

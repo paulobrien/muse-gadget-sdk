@@ -2,11 +2,20 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
 
 /* RGB565, one polar quadrant. Bits 6..13 are the direction, 0..5 the depth
  * in units of 5/8 of a reference pixel. The two surfaces of the lens move independently. */
 enum { GLASS_ROWS = 233, GLASS_INSET = 5, GLASS_DEPTH = 28, GLASS_ROUND_DEPTH = 21,
-       GLASS_ANGLES = 1024, GLASS_PIXELS = 11200, GLASS_WAVE = 204, GLASS_HALF = 15 };
+       GLASS_ANGLES = 1024, GLASS_WAVE = 204, GLASS_HALF = 15,
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+       GLASS_PIXELS = 8448    /* 8236 samples at 368 x 448 */
+#else
+       GLASS_PIXELS = 11200
+#endif
+};
 /* 368 x 448. Leave six unlit pixels beyond the inner reflection, even
  * when the speaker grows. Reserve a separate row for the page dots. */
 enum { GLASS_RECT_SAFE = GLASS_INSET + GLASS_DEPTH + 6,

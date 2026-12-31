@@ -59,6 +59,7 @@
 
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
+#include <stdlib.h>
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -936,7 +937,7 @@ static void ring_clear(ring_t *r)
 
 static bool ring_push(ring_t *r, const int16_t *pcm, size_t n)
 {
-    if (r->len + n > DEFER_SAMPLES) {
+    if (!r->buf || r->len + n > DEFER_SAMPLES) {
         return false;
     }
     for (size_t i = 0; i < n;) {
@@ -1506,6 +1507,28 @@ static bool pump_mic(int64_t now)
 
 /* ---- Starting ---- */
 
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+/* Only the session task touches the two PTT spill rings. Reserve both
+ * before connecting. Never allocate in the receive or speaker paths. */
+static void release_reply_rings()
+{
+    defer_clear();
+    free(s_defer.buf);
+    free(s_wait.buf);
+    s_defer.buf = s_wait.buf = nullptr;
+}
+
+static bool reserve_reply_rings()
+{
+    if (s_defer.buf && s_wait.buf) return true;
+    s_defer.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
+    s_wait.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
+    if (s_defer.buf && s_wait.buf) return true;
+    release_reply_rings();
+    return false;
+}
+#endif
+
 static bool begin_call(uint32_t gen)
 {
     s_idle_at.store(0);   /* placing a call: not idle until a poll says so */
@@ -1513,6 +1536,12 @@ static bool begin_call(uint32_t gen)
     s_call_gen = gen;
     s_stop_drain_until = 0;
     s_stop_ended = false;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (s_ptt && !reserve_reply_rings()) {
+        emit(MUSE_VOICE_CALL_EV_ENDED, "LOW MEMORY");
+        return true;
+    }
+#endif
     if (!muse_session_call_connect()) {
         emit(MUSE_VOICE_CALL_EV_ENDED, muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return true;
@@ -1618,9 +1647,14 @@ bool muse_voice_call_init(void)
     s_dec = static_cast<uint8_t *>(big_alloc(MUSE_VC_LINE_MAX));
     s_pcm = static_cast<int16_t *>(big_alloc(OUT_SAMPLES * sizeof(int16_t)));
     s_gate = static_cast<muse_vc_reply_gate_t *>(big_alloc(sizeof(muse_vc_reply_gate_t)));
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    const bool rings_ok = true;
+#else
     s_defer.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
     s_wait.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
-    if (!s_events || !s_in || !s_out || !s_line_buf || !s_caption_text || !s_caption_cues || !s_dec || !s_pcm || !s_gate || !s_defer.buf || !s_wait.buf) {
+    const bool rings_ok = s_defer.buf && s_wait.buf;
+#endif
+    if (!s_events || !s_in || !s_out || !s_line_buf || !s_caption_text || !s_caption_cues || !s_dec || !s_pcm || !s_gate || !rings_ok) {
         ESP_LOGE(TAG, "no memory for calls");
         return false;   /* muse_voice_call_ready() stays false */
     }
@@ -1744,6 +1778,10 @@ bool muse_voice_call_poll(void)
         return true;
     }
     bool ok = poll_once();
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (s_defer.buf && s_call.state == MUSE_VC_IDLE && !s_stop_ended && !s_pending_gen)
+        release_reply_rings();
+#endif
     bool idle = s_call.state == MUSE_VC_IDLE && !s_pending_gen && !s_cleanup_id && !s_cleanup.active;
     s_idle_at.store(idle ? s_taken_gen + 1 : 0);
     if (s_quit.load()) {
@@ -1884,7 +1922,11 @@ void muse_voice_call_disconnected(void)
     s_media_id = s_end_id = 0;
     s_drop = false;
     s_stop_drain_until = 0;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    release_reply_rings();
+#else
     defer_clear();
+#endif
     take(muse_vc_call_lost(&s_call, now));
     uint32_t acts = s_acts | (s_stop_ended ? MUSE_VC_ACT_ENDED : 0);
     s_acts = 0;

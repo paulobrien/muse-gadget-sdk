@@ -426,6 +426,13 @@ idf_component_register(
     PRIV_REQUIRES ${muse_priv_requires}
 )
 
+# Keep infrequent setup and maintenance paths small on the dual-radio build.
+if(CONFIG_MUSE_SQUARE_BT_VOICE)
+    set_property(SOURCE muse_settings_ui.c muse_settings.c muse_options_ui.c
+        muse_keypad.c muse_journal_store.c muse_personal.c
+        APPEND PROPERTY COMPILE_OPTIONS "-Os")
+endif()
+
 if(CONFIG_MUSE_BOARD_WXM_WG1200)
     target_link_options(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=nvs_flash_init"

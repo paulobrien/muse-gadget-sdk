@@ -55,6 +55,11 @@ static uint8_t s_source[32],s_binding[32];
 static bool s_bound;
 static unsigned s_epoch=1;
 static frame_t *s_frame;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+/* Only frames with zero readers may enter this single-entry recycle slot. */
+static frame_t *s_spare;
+static bool s_recycle;
+#endif
 static atomic_uint s_yields;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_bool s_swiping;
@@ -118,7 +123,15 @@ static bool current(unsigned epoch) {
 }
 static void release_frame(const muse_avatar_image_t *view) {
     frame_t *f=(frame_t *)view;
-    portENTER_CRITICAL(&s_guard);bool last=--f->refs==0;portEXIT_CRITICAL(&s_guard);
+    portENTER_CRITICAL(&s_guard);
+    bool last=--f->refs==0;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if(last && s_recycle && f->epoch==s_epoch && !s_spare) {
+        s_spare=f;
+        last=false;
+    }
+#endif
+    portEXIT_CRITICAL(&s_guard);
     if(last) { heap_caps_free((void *)f->view.data.pixels);heap_caps_free(f); }
 }
 static void publish(frame_t *f) {
@@ -291,8 +304,22 @@ static void fade_movie_edges(uint16_t *pixels,int w,int h) {
 #endif
 static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch,uint8_t *scratch) {
     if(!pic->y || !pic->u || !pic->v || pic->w!=w || pic->h!=h || pic->y_stride<w || pic->c_stride<w/2) return NULL;
-    frame_t *f=heap_caps_calloc(1,sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    uint16_t *pixels=f?heap_caps_malloc((size_t)w*h*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    frame_t *f=NULL;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    portENTER_CRITICAL(&s_guard);
+    s_recycle=true;
+    f=s_spare;
+    s_spare=NULL;
+    portEXIT_CRITICAL(&s_guard);
+    if(f && (f->epoch!=epoch || f->view.data.width!=w || f->view.data.height!=h)) {
+        heap_caps_free((void *)f->view.data.pixels);
+        heap_caps_free(f);
+        f=NULL;
+    }
+#endif
+    if(!f) f=heap_caps_calloc(1,sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    uint16_t *pixels=f?(uint16_t *)f->view.data.pixels:NULL;
+    if(f && !pixels) pixels=heap_caps_malloc((size_t)w*h*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!pixels) {heap_caps_free(f);return NULL;}
     for(int y=0;y<h;y++) for(int x=0;x<w;x++)
         pixels[(size_t)y*w+x]=rgb(pic->y[(size_t)y*pic->y_stride+x],pic->u[(size_t)(y/2)*pic->c_stride+x/2],pic->v[(size_t)(y/2)*pic->c_stride+x/2]);
@@ -463,6 +490,17 @@ static void run(void *arg) {
     }
     /* Long hidden/voice/sleep pauses release decoding resources but retain one
      * bounded RGB frame to bridge the next decoder warm-up. */
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    portENTER_CRITICAL(&s_guard);
+    s_recycle=false;
+    frame_t *spare=s_spare;
+    s_spare=NULL;
+    portEXIT_CRITICAL(&s_guard);
+    if(spare) {
+        heap_caps_free((void *)spare->view.data.pixels);
+        heap_caps_free(spare);
+    }
+#endif
     bool retained=current(epoch);
     if(!retained)publish(NULL);
     muse_vdec_close(dec);heap_caps_free(bytes);heap_caps_free(scratch);

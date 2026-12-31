@@ -110,6 +110,29 @@ static bool session(nvs_handle_t h, char out[37], bool create)
     return true;
 }
 
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+#include <stdatomic.h>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
+/* A hint for browsing only. The storage worker owns the map. Forget can
+ * race a scan, so publish only the generation observed before reading. */
+static atomic_uint directory_epoch;
+static EXT_RAM_BSS_ATTR struct {
+    uint32_t names[J_SLOTS], frames[J_SLOTS];
+    uint8_t owner[J_SECTORS]; /* 0 blank, otherwise slot + 1 */
+    unsigned epoch;
+    bool valid;
+} directory;
+
+void journal_directory_forget(void)
+{
+    atomic_fetch_add(&directory_epoch, 1);
+}
+#endif
+
 static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned action)
 {
     s->part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x4d, "mg_queue");
@@ -118,6 +141,12 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
     /* Slot zero is the original clip. Sector headers already carry both
      * recording ID and logical index. Rebuild the map without moving data
      * or trusting an unauthenticated page for playback or erasure. */
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    unsigned epoch = atomic_load(&directory_epoch);
+    bool browse = action == J_CHECK || action == J_NEXT;
+    bool hit = browse && directory.valid && directory.epoch == epoch;
+    directory.valid = false;
+#endif
     unsigned vacant = J_SLOTS;
     for (unsigned k = 0; k < J_SLOTS; k++) {
         snprintf(s->key_name, sizeof(s->key_name), "clip%u", k);
@@ -152,8 +181,26 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
     s->meta = s->slots[slot];
     snprintf(s->key_name, sizeof(s->key_name), "clip%u", slot);
     if (!slot) s->key_name[4] = 0;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    for (unsigned k = 0; k < J_SLOTS; ++k) {
+        const meta_t *m = &s->slots[k];
+        if ((m->magic && !m->frames) || m->pending) browse = false;
+        if (directory.names[k] != m->name || directory.frames[k] != m->frames) hit = false;
+        directory.names[k] = m->name;
+        directory.frames[k] = m->frames;
+    }
+    hit = hit && browse;
+#endif
     unsigned expected[J_SLOTS] = {0};
     for (unsigned i = 0; i < J_SECTORS; ++i) {
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        if (hit) {
+            if (!directory.owner[i]) ++s->free_count;
+            else if (directory.owner[i] == slot + 1) s->pages[s->next++] = i;
+            continue;
+        }
+        directory.owner[i] = 0;
+#endif
         if (esp_partition_read(s->part, PAGE*i, s->page, PAGE) != ESP_OK) return IO_ERROR;
         if (blank(s->page)) { s->empty[s->free_count++] = i; continue; }
         sector_t *p = (sector_t *)s->page;
@@ -161,8 +208,15 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
         while (k < J_SLOTS && (!s->slots[k].magic || s->slots[k].name != p->name)) ++k;
         if (p->magic != MAGIC || k == J_SLOTS) return "Queue in use. Keep BLE clips.";
         if (p->index != expected[k]++) return "Queue needs recovery";
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        directory.owner[i] = k + 1;
+#endif
         if (k == slot) s->pages[s->next++] = i;
     }
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    directory.epoch = epoch;
+    directory.valid = browse;
+#endif
     j->capacity = vacant == J_SLOTS ? 0 : s->free_count * J_SECTOR_FRAMES;
     if (!s->meta.magic) return NULL;
     for (unsigned i=0; i<s->next; ++i) {
@@ -205,7 +259,16 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
 static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsigned arg, nvs_handle_t h)
 {
     meta_t *m = &s->meta;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (op == STORE_CHECK) {
+        const char *error = scan(s, j, h, arg);
+        if (error) directory.valid = false;
+        return error;
+    }
+    if (op != STORE_PROBE) directory.valid = false;
+#else
     if (op == STORE_CHECK) return scan(s, j, h, arg);
+#endif
     if (!s->part) return IO_ERROR;
 #ifdef ESP_PLATFORM
     if (op == STORE_PROBE) {
