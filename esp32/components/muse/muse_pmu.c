@@ -156,7 +156,7 @@ esp_err_t muse_pmu_init(i2c_master_bus_handle_t bus, bool key_irqs)
     battery_reading_on();
 
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-    /* Cache the actual target once. Never change any charger register. */
+    /* The display policy follows the actual voltage target. */
     s_round_limited = rd(0x64, &v) == ESP_OK && (v & 7) == 2;
 #endif
     uint8_t common = 0, en = 0, off = 0;
@@ -323,9 +323,23 @@ unsigned muse_pmu_poll_key(void)
     return ev;
 }
 
+/* A load step across 4096 mV between reads can turn 0x1001 -> 0x0fd0
+ * into a spurious 0x10d0. Reject a changing upper byte, never clamp a
+ * consistent high voltage. Zero means unavailable. */
+static uint16_t battery_mv(void)
+{
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        uint8_t hi, lo, check;
+        if (rd(REG_VBAT_H, &hi) != ESP_OK || rd(REG_VBAT_L, &lo) != ESP_OK ||
+            rd(REG_VBAT_H, &check) != ESP_OK) return 0;
+        if ((hi & 0x1f) == (check & 0x1f)) return ((hi & 0x1f) << 8) | lo;
+    }
+    return 0;
+}
+
 static esp_err_t read_power_state(muse_power_t *out, muse_pmu_diag_t *diag)
 {
-    uint8_t s1, s2, pct, hi, lo;
+    uint8_t s1, s2, pct;
     if (!s_dev) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -347,9 +361,7 @@ static esp_err_t read_power_state(muse_power_t *out, muse_pmu_diag_t *diag)
     if (battery && rd(REG_BAT_PERCENT, &pct) == ESP_OK && pct <= 100) {
         out->battery_pct = pct;
     }
-    if (battery && rd(REG_VBAT_H, &hi) == ESP_OK && rd(REG_VBAT_L, &lo) == ESP_OK) {
-        out->battery_mv = (hi & 0x1F) << 8 | lo;
-    }
+    if (battery) out->battery_mv = battery_mv();
     return ESP_OK;
 }
 
@@ -383,6 +395,32 @@ esp_err_t muse_pmu_diagnostics(muse_pmu_diag_t *out)
     return ESP_OK;
 }
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_ROUND_TERMINATION_25MA
+/* AXP2101 sections 6.7.3 and 6.13.2.61. Only enable the existing
+ * termination comparator. Never lower an enabled threshold, change the
+ * target or current limit, restart charging, or write the timer. */
+static esp_err_t enable_round_termination(void)
+{
+    const uint8_t term_reg = 0x63, enable = 1u << 4;
+    uint8_t cc, target, timer, term, s1, s2;
+    if (rd(0x62, &cc) != ESP_OK || rd(0x64, &target) != ESP_OK ||
+        rd(0x67, &timer) != ESP_OK || rd(term_reg, &term) != ESP_OK ||
+        rd(REG_STATUS1, &s1) != ESP_OK || rd(REG_STATUS2, &s2) != ESP_OK) return ESP_FAIL;
+    /* Match this unit. Require a battery, normal mode, no input or
+     * thermal regulation and a defined charging phase. */
+    if (cc != 0x08 || target != 0x02 || timer != 0xe6 || (s1 & 0x0f) != 0x08 ||
+        (s2 & 0x08) || (s2 & 7) > 5 || (s2 & 0x60) == 0x60) return ESP_ERR_INVALID_STATE;
+    if (term == 0x11) return ESP_OK;
+    if (term != 0x01) return ESP_ERR_INVALID_STATE;
+    uint16_t mv = battery_mv();
+    if (!mv || mv > 4100) return ESP_ERR_INVALID_STATE;
+    uint8_t check;
+    if (wr(term_reg, term | enable) != ESP_OK || rd(term_reg, &check) != ESP_OK ||
+        check != (term | enable)) return ESP_FAIL;
+    return ESP_OK;
+}
+#endif
+
 /*
  * (muse_charge_dark.h). Whether VBUS insertion turns the AXP2101 on is
  * fixed in its eFuse ("VBUS low go high ... configured by customization",
@@ -405,6 +443,16 @@ esp_err_t muse_pmu_early(i2c_master_bus_handle_t bus, muse_cd_reading_t *out)
         if (battery_reading_on()) {
             vTaskDelay(pdMS_TO_TICKS(500));   /* a detection and an ADC pass before the first reading */
         }
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_ROUND_TERMINATION_25MA
+        /* Only on first attach, including USB charge-dark boots. Failed
+         * writes have unknown effect. Do not retry or undo a protection. */
+        esp_err_t term = enable_round_termination();
+        if (term != ESP_OK) {
+            ESP_LOGW(TAG, "25 mA termination unconfirmed (%s), check power.live", esp_err_to_name(term));
+        } else {
+            ESP_LOGI(TAG, "25 mA termination enabled and verified");
+        }
+#endif
     }
     muse_power_t p = { 0 };
     ESP_RETURN_ON_ERROR(muse_pmu_read_power(&p), TAG, "power");
