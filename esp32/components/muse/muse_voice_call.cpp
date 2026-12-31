@@ -822,6 +822,12 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         } else {
             strlcpy(why, muse_vc_end_caption(s_call.reason), sizeof(why));
         }
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+        ESP_LOGI("mg.voice", "direct end=%s ms=%u frames=%u dropped=%u",
+                 s_call.reason == MUSE_VC_END_STOP ? "stop" : s_call.reason == MUSE_VC_END_REMOTE ? "closed" :
+                 s_call.reason == MUSE_VC_END_LOCAL ? "local" : "other",
+                 (unsigned)((now - s_call.start_us) / 1000), (unsigned)s_frames_out, (unsigned)s_dropped_audio);
+#endif
         ESP_LOGI(TAG, "call %s ended: %s after %.1fs; %u audio frames played, %u dropped, %u bad audio, "
                       "%u bad lines, %u long lines skipped",
                  s_call.call_id, muse_vc_end_caption(s_call.reason), (now - s_call.start_us) / 1e6,

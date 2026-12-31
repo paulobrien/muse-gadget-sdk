@@ -20,7 +20,7 @@
 
 mg_route_t mg_route_decide(mg_policy_t policy, const mg_route_inputs_t *in)
 {
-    if (!in || policy == MG_POLICY_WIFI_ONLY) {
+    if (!in || policy == MG_POLICY_WIFI_ONLY || (policy == MG_POLICY_WIFI_FIRST && in->wifi_ready)) {
         return MG_ROUTE_WIFI;
     }
     bool ble = in->client_connected && in->client_ready && in->ptt_enabled && !in->unproven;

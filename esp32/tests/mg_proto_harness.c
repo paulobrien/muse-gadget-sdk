@@ -2566,6 +2566,9 @@ static void test_proof(void)
 }
 
 
+static bool allow_voice;
+static bool voice_enabled(void) { return allow_voice; }
+
 static void test_stream(void)
 {
     static mg_play_t pl;
@@ -2595,6 +2598,16 @@ static void test_stream(void)
 #else
     CHECK(note_is(0, MG_CH_CONTROL, "1d 01 07  01 02 01 06  02 00100000  03 05 803e0000 401f0000 007d0000 44ac0000 80bb0000  04 0001  05 01  06 01  07 4600"));
 #endif
+    /* Turning off phone audio keeps control connected, blocks both
+     * directions, and permits the next stream on the same connection. */
+    p.ops.voice_enabled = voice_enabled;
+    allow_voice = false;
+    write_hex(&p, MG_CH_CONTROL, "01");
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 01 01 0400"));
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 06");
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 1d 01 0400") && !mg_play_active(&pl));
+    CHECK(mg_proto_ready(&p));
+    allow_voice = true;
     /* Bad start_streaming requests. */
     write_hex(&p, MG_CH_CONTROL, "1d 02");
     CHECK(note_is(-1, MG_CH_CONTROL, "19 1d 01 0200"));
@@ -2622,6 +2635,14 @@ static void test_stream(void)
     write_hex(&p, MG_CH_CONTROL, "1d 03 05");
     CHECK(note_is(-1, MG_CH_CONTROL, "19 1d 01 0300"));
     CHECK(!mg_play_active(&pl) && kicks == 0);
+    /* A real start wakes the player. Turning voice off drops this live
+     * stream without disconnecting the phone or replaying it on enable. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 06 6400");
+    CHECK(mg_play_active(&pl) && kicks > 0);
+    allow_voice = false;
+    mg_proto_stream_tick(&p);
+    CHECK(!mg_play_active(&pl) && mg_proto_ready(&p));
+    allow_voice = true;
     /* Parameters carry no length (mgcommands.h, start_streaming): the list ends at the first unknown id and
      * what was parsed applies, defaults for the rest, never a refusal. Known, known, unknown, trailing bytes: */
     write_hex(&p, MG_CH_CONTROL, "1d 02 04 01 06 02 401f0000 09 77 01 02 03");

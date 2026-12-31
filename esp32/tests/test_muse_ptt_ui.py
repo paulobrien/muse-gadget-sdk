@@ -57,7 +57,7 @@ class StopWatchPTT(unittest.TestCase):
         # phone instead.
         # Board 5: a touch board with the phone video view (CONFIG_MUSE_VIDEO), its input only.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1)):
+                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (0, 1, 1)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -90,6 +90,7 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
                 f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
+                f'#define CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST {int(board == 0 and ble and realtime)}\n'
                 + ('#define CONFIG_MUSE_VIDEO 1\n' if board == 5 else ''))
             ui = (MUSE / 'muse_ui.c').read_text()
 
@@ -172,6 +173,11 @@ class StopWatchPTT(unittest.TestCase):
 
     # main's voice scenarios carried into muse_ptt_voice_harness.c are 100 +
     # main's numbers (141-149, 164-169, 185-215): the call scenarios are 41-51 and 60-78.
+    def test_hybrid_direct_voice_and_phone_fallback(self):
+        for scenario in (451, 452, 453):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=0, realtime=1, ble=1)
+
     def test_failed_notes_make_room_by_dropping_the_oldest(self):
         self.run_case('voice', 210, board=4, realtime=0)
 

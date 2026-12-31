@@ -82,7 +82,12 @@ static SemaphoreHandle_t s_lock;
 /* StopWatch samples this at the next press, never during an active call. */
 static atomic_bool s_voice_notes;
 #if CONFIG_MUSE_S3_CONVERSATION
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+static atomic_bool s_bt_voice;  /* closed until owner preferences have loaded */
+static atomic_bool s_conversation = true;
+#else
 static atomic_bool s_conversation;
+#endif
 #if CONFIG_MUSE_COMMUNITY_OTA
 static atomic_bool s_auto_check;
 #endif
@@ -290,6 +295,11 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "wifi_on", &b) == ESP_OK) {
         s.wifi_on = b;
     }
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    /* Only a proven client may receive a turn. Preserve explicit opt-outs. */
+    esp_err_t voice = nvs_get_u8(s_nvs, "bt_voice", &b);
+    atomic_store(&s_bt_voice, voice == ESP_ERR_NVS_NOT_FOUND || (voice == ESP_OK && b == 1));
+#endif
     if (nvs_get_u8(s_nvs, "ble_on", &b) == ESP_OK) {
         s.ble_on = b;
     }
@@ -453,6 +463,15 @@ void muse_settings_set_developer(bool on)
 int muse_settings_text_size(void) { return s.text_size == TEXT_SIZE_UNSET ? s_text_default : s.text_size; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
 bool muse_settings_ble_on(void) { return s.ble_on; }
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+bool muse_settings_bt_voice(void) { return atomic_load(&s_bt_voice); }
+bool muse_settings_set_bt_voice(bool on)
+{
+    if (nvs_set_u8(s_nvs, "bt_voice", on) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) return false;
+    atomic_store(&s_bt_voice, on);
+    return true;
+}
+#endif
 bool muse_settings_voice_notes(void) { return atomic_load(&s_voice_notes); }
 #if CONFIG_MUSE_COMMUNITY_OTA
 bool muse_settings_auto_check(void) { return atomic_load(&s_auto_check); }

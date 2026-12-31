@@ -94,13 +94,19 @@ void muse_settings_set_mic_gain(int v) { (void)v; abort(); }
 void muse_settings_set_sleep_s(int v) { (void)v; abort(); }
 void muse_settings_set_speaker_on(bool v) { (void)v; abort(); }
 void muse_settings_set_volume(int v) { (void)v; abort(); }
-void muse_settings_set_wifi_on(bool v) { (void)v; abort(); }
+static bool wifi_on, wifi_row_scenario;
+static int wifi_writes;
+void muse_settings_set_wifi_on(bool v)
+{
+    assert(wifi_row_scenario);
+    wifi_on = v;
+    ++wifi_writes;
+}
 int muse_settings_sleep_s(void) { return 120; }
 int muse_settings_text_size(void) { return MUSE_TEXT_SMALL; }
 void muse_settings_set_text_size(int v) { (void)v; abort(); }
 bool muse_settings_speaker_on(void) { return true; }
 int muse_settings_volume(void) { return volume_setting; }
-static bool wifi_on;
 bool muse_settings_wifi_on(void) { return wifi_on; }
 void muse_wifi_status(muse_wifi_status_t *out) { *out = (muse_wifi_status_t){.state=MUSE_WIFI_OFF}; }
 void muse_ble_status(muse_ble_status_t *out) { *out = (muse_ble_status_t){.state=MUSE_BLE_OFF}; }
@@ -574,7 +580,25 @@ int main(int argc, char **argv)
         drop(s_avatar);s_current=NULL;assert(!s_avatar);
     } else
 #endif
-    if (!strcmp(scenario, "theme-navigation")) {
+    if (!strcmp(scenario, "wifi-switch")) {
+        sweep = true;   /* supply saved networks and scan results to tick_wifi */
+        wifi_row_scenario = true;
+        build_wifi_page(s_tile);
+        show(s_wifi);
+        lv_obj_t *row = lv_obj_get_parent(s_wifi_sw);
+        assert(lv_obj_has_flag(row, LV_OBJ_FLAG_CLICKABLE));
+        lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+        /* Radio status still reports off until the keeper catches up. */
+        tick_wifi();
+        assert(wifi_on && wifi_writes == 1 && lv_obj_has_state(s_wifi_sw, LV_STATE_CHECKED));
+        lv_obj_add_flag(s_wifi_sw, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_remove_state(s_wifi_sw, LV_STATE_CHECKED);
+        lv_obj_send_event(s_wifi_sw, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_obj_send_event(s_wifi_sw, LV_EVENT_CLICKED, NULL);
+        assert(!wifi_on && wifi_writes == 2);
+        lv_obj_send_event(row, LV_EVENT_SCROLL_END, NULL);
+        assert(!wifi_on && wifi_writes == 2);
+    } else if (!strcmp(scenario, "theme-navigation")) {
 #if CONFIG_MUSE_UI_THEME
         muse_theme_lvgl_init();
         build_home(s_tile);

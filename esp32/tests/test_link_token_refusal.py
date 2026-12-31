@@ -160,13 +160,15 @@ class LinkTokenRefusalTest(unittest.TestCase):
             (generated / "app_boot_setup.inc").write_text(boot)
             (generated / "app_heartbeat.inc").write_text(heartbeat)
             # gadget: a Muse Gadgets build's boot, whose setup needs the token proof's key too (app.c GADGET_PROOF).
-            for name, muse, unpaired_wifi, proof in (("link", 0, 0, 0), ("muse", 1, 1, 0), ("gadget", 1, 1, 1)):
+            for name, muse, unpaired_wifi, proof in (("link", 0, 0, 0), ("muse", 1, 1, 0), ("gadget", 1, 1, 1),
+                                                         ("wifi_upgrade", 1, 1, 1)):
                 with self.subTest(profile=name):
                     binary = generated / name
                     compiled = subprocess.run(
                         # config_store.c's TAG and the eFuse fake are only used by
                         # logging and NVS encryption, which link_fakes compile out.
                         [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
+                         f"-DCONFIG_MUSE_GADGET_KEEP_WIFI_OWNER={int(name == 'wifi_upgrade')}",
                          f"-DMUSE_BUILD={muse}", "-DCONFIG_HOMEHUB_DEVICE_KEY_AUTH=1",
                          f"-DWIFI_WITHOUT_PAIRING={unpaired_wifi}", f"-DGADGET_PROOF={proof}",
                          "-I", str(generated),

@@ -123,6 +123,10 @@ void muse_voice_notes_forget(void);
 /* A voice note over Wi-Fi is under way (recorded, going up, or its reply on
  * its way; a saved note going up too) or a call is on. Any task. */
 bool muse_voice_wifi_busy(void);
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+bool muse_voice_phone_busy(void);
+const char *muse_voice_transport(void);
+#endif
 
 /* The talk input was let go (input task): a musegadgets client gets
  * button_up only if the press passed the hold threshold and its button_down

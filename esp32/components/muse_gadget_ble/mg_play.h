@@ -65,6 +65,11 @@
  * start.
  */
 #define MG_PLAY_SLOW_START_US 150000
+/* Wi-Fi-first lab: spend a little more time before ordinary phone replies
+ * on a jittery link. Keep the live credit and advertised depth unchanged. */
+#define MG_PLAY_REPLY_MIN_US 120000
+#define MG_PLAY_REPLY_MAX_US 240000
+#define MG_PLAY_REPLY_LIVE_US 40000
 /*
  * Adaptive start: per connection, a reply
  * outside a Live call starts at mg_play_t.start_us held, MG_PLAY_PREBUFFER_US
@@ -179,6 +184,9 @@ typedef struct {
     uint32_t flushes;           /* mg_stream_audio_flush */
     uint32_t flushed_us;        /* audio they discarded */
     uint32_t gap_us;            /* the underruns' gaps, in all (each concealed, so the reply runs that late) */
+    uint32_t first_held_us;     /* audio in the ring when the first frame was taken */
+    uint32_t first_wait_us;     /* playback clock from first write to first frame */
+    bool first_live;            /* a call or a client with a live credit limit */
     uint32_t idle_gaps;         /* gaps of MG_PLAY_IDLE_US or more: between replies */
     uint32_t live_grown, live_shrunk;   /* the live depth's in-flight allowance: steps up and down */
     uint32_t early_underruns;   /* underruns in the reply's first MG_PLAY_EARLY_US of audio (adaptive start) */
@@ -218,6 +226,7 @@ typedef struct {
     uint32_t starve_us;
     bool keep_open;             /* a Live call's stream: never ended for want of data (MG_PLAY_IDLE_US) */
     bool slow_link;             /* set by the owner: the link isn't active, a stream starts at MG_PLAY_SLOW_START_US */
+    bool buffer_replies;        /* use the larger adaptive start only for ordinary phone replies */
     uint32_t write_clock_us;    /* clock_us at the stream's latest write (the slow start's end of data) */
     /* mg_stream_audio_flush: the playback task discards its FIFO and resets
      * its decoder when flush_seq moves; flushed until the next audio (no
@@ -475,7 +484,8 @@ int mg_play_format_trimmed(char *out, size_t cap, uint32_t dropped, uint32_t rep
  *   reply's delay for good (the audio waits on the phone). After an underrun
  *   (a gap under MG_PLAY_IDLE_US: mg_play_stats_t.gap_us) the same machinery
  *   owes its length (mg_trim_owe) and drops one sample in 240 (~0.4 %) while
- *   the stream holds 20 ms or more, until it's made up; the drift trim's own
+ *   the stream holds 20 ms or more, until it's made up. The Wi-Fi-first lab
+ *   protects up to one extra live write while the queue is shallow. The drift trim's own
  *   rate waits meanwhile. A reply boundary (a gap of 400 ms or more) or a
  *   flush clears the debt (mg_trim_forgive). Logged `repay 80 ms` / `repaid`.
  * - Each trim is spread over 32 samples (2 ms): those 33 are resampled to 32
@@ -546,6 +556,16 @@ typedef struct {
     bool repaid_now;            /* the debt reached 0 by repaying (cleared by the caller) */
     uint32_t repaid;            /* samples dropped repaying */
 } mg_trim_t;
+
+/* After a gap avoid racing the next live write. Preserve up to 40 ms
+ * while under 70 ms of queued audio. Larger debts still catch up at the
+ * usual rate, so the extra protection can't grow with every interruption. */
+static inline bool mg_trim_can_repay(const mg_trim_t *t, uint32_t held_us, bool protect_live)
+{
+    if (held_us < MG_PLAY_REPAY_ROOM_US) return false;
+    return !protect_live || held_us >= MG_PLAY_REPAY_ROOM_US + MG_PLAY_REPLY_LIVE_US + MG_PLAY_CHUNK_US ||
+           t->debt > MG_PLAY_OUT_RATE * (MG_PLAY_REPLY_LIVE_US / 1000) / 1000;
+}
 
 void mg_trim_reset(mg_trim_t *t);
 /*

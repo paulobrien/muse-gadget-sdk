@@ -27,7 +27,8 @@ class ReplyAudioGap(unittest.TestCase):
     def test_reply_loop(self):
         source = (ROOT / 'components/muse/muse_voice.c').read_text()
         start = source.index('static bool hatch_reply(')
-        reply = source[start:source.index('\n}\n', start) + 3]   # hatch_reply() alone
+        helpers = source.index('#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST\ntypedef struct {')
+        reply = source[helpers:source.index('\n}\n', start) + 3]
         ui = (ROOT / 'components/muse/muse_ui.c').read_text()
         pose = ui[ui.index('    muse_pose_t pose = {'):]
         pose_mode = pose.split('.mode = ', 1)[1].split(',\n', 1)[0]
@@ -36,6 +37,7 @@ class ReplyAudioGap(unittest.TestCase):
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "muse_chat.h"
 #include "muse_state.h"
@@ -48,12 +50,27 @@ class ReplyAudioGap(unittest.TestCase):
 #define REPLY_COMPLETE_HOLD_MS 300
 #define REPLY_COMPLETE_POLL_MS 10
 #define pdMS_TO_TICKS(ms) (ms)
-#define ESP_LOGI(...) ((void)0)
+#define CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST 1
+#define ESP_OK 0
+static char summary[100];
+static void log_reply(const char *tag, const char *fmt, ...) {
+    if (!strcmp(tag, "mg.voice") && !strncmp(fmt,"wifi reply:",11)) {
+        va_list args;
+        va_start(args,fmt);
+        vsnprintf(summary,sizeof(summary),fmt,args);
+        va_end(args);
+    }
+}
+#define TAG "voice"
+#define ESP_LOGI(...) log_reply(__VA_ARGS__)
 #define ESP_LOGW(...) ((void)0)
 static atomic_bool s_reply_waiting;
 static bool s_fail_caption, s_fail_away;
 static bool muse_voice_reply_waiting(void) { return atomic_load(&s_reply_waiting); }
 static int step, scenario, captions, silence_writes;
+static bool muse_settings_speaker_on(void) {return true;}
+static int muse_settings_volume(void) {return 70;}
+static bool muse_motion_quiet(void) {return scenario==3 && step==1;}
 static bool emptied;          /* scenario 3: the reply taken back while it's being said */
 static char last_caption[64];
 static int64_t now;
@@ -105,16 +122,18 @@ size_t muse_hatch_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     int current=step++;
     if (current==0 || current==3) {
         memset(buf,0,frames*sizeof(*buf)); /* even quiet PCM is buffered audio */
+        if (scenario==3 && current==3) buf[0]=INT16_MIN;
         return frames;
     }
     return 0;
 }
 static float muse_audio_level(const int16_t *buf,size_t n) { (void)buf; (void)n; return 0; }
 static void muse_audio_write_end(void) {}   /* the speech chain's tail */
-static void muse_audio_write(const int16_t *buf,size_t n) {
+static int muse_audio_write(const int16_t *buf,size_t n) {
     (void)buf; (void)n;
     if (step!=1 && step!=4) silence_writes++;
     now+=20000;
+    return scenario==3 && step==4 ? -1 : ESP_OK;
 }
 float muse_turn_progress(size_t played,int *message) {
     *message=played>320 ? 1 : 0;
@@ -134,6 +153,7 @@ int main(void) {
     atomic_store(&s_reply_waiting,false);
     assert(pose_mode(MUSE_MODE_SPEAKING)==MUSE_MODE_SPEAKING);
     for (scenario=0;scenario<4;scenario++) {
+        summary[0]=0;
         step=0; now=1000000; progress=0; captions=0; silence_writes=0; emptied=false;
         bool delivered=false;
         bool interrupted=hatch_reply(&delivered,"SENDING VOICE NOTE",true);
@@ -144,6 +164,8 @@ int main(void) {
         else assert(progress==0);
         /* Taken back while being said: its page goes. */
         if (scenario==3) assert(!last_caption[0]);
+        if (scenario==0) assert(!strcmp(summary,"wifi reply: peak=0 muted_chunks=0 write_errors=0"));
+        if (scenario==3) assert(!strcmp(summary,"wifi reply: peak=32768 muted_chunks=1 write_errors=1"));
     }
 }
 '''

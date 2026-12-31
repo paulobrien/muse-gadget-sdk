@@ -262,6 +262,11 @@ bool mg_active(void)
     return s_ready;
 }
 
+bool mg_voice_enabled(void)
+{
+    return s_ready && (!s_platform.voice_enabled || s_platform.voice_enabled());
+}
+
 void mg_lock(void)
 {
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
@@ -1803,7 +1808,7 @@ bool mg_ble_live_call_offered(void)
 
 bool mg_ble_live_call_client(void)
 {
-    return s_ready && s_platform.live_call && mg_ble_link() >= MG_LINK_SESSION;
+    return mg_voice_enabled() && s_platform.live_call && mg_ble_link() >= MG_LINK_SESSION;
 }
 
 bool mg_ble_video_client(void)
@@ -5342,7 +5347,7 @@ static void log_boost(void)
 
 static void speaker(const int16_t *pcm, size_t n)
 {
-    if (!s_platform.speaker_write(pcm, n)) {
+    if (!mg_voice_enabled() || !s_platform.speaker_write(pcm, n)) {
         vTaskDelay(pdMS_TO_TICKS(n * 1000 / MG_PLAY_OUT_RATE));   /* codecs off: keep the pace */
     }
 }
@@ -5364,6 +5369,14 @@ static void play_tick(bool end, const mg_play_stats_t *st, uint32_t buffered_us,
         snprintf(line + used, sizeof(line) - used, " early=%lu", (unsigned long)st->early_underruns);
     }
     ESP_LOGI(PLAY_TAG, "%s", line);
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    if (end && st->frames_popped) {
+        ESP_LOGI(PLAY_TAG, "buffer %s held=%u wait=%u gaps=%u early=%u",
+                 st->first_live ? "live" : "reply", (unsigned)(st->first_held_us / 1000),
+                 (unsigned)(st->first_wait_us / 1000), (unsigned)(st->gap_us / 1000),
+                 (unsigned)st->early_underruns);
+    }
+#endif
     *prev_underruns = st->underruns;
     *tick_t = now;
 }
@@ -5703,7 +5716,11 @@ static void player(void *arg)
         /* With a live depth the trim's target follows the allowance and stays within the depth plus it (mg_play.h). */
         trim.live_cap_us = live_us ? (int32_t)(live_us + live_allow_us - (out_us == MG_PLAY_DEPTH_UNKNOWN ? 0 : out_us)) : 0;
         trim.live_allow_us = live_us ? (int32_t)live_allow_us : 0;
-        trim.repay_room = held_us >= MG_PLAY_REPAY_ROOM_US;
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+        trim.repay_room = mg_trim_can_repay(&trim, held_us, st.first_live);
+#else
+        trim.repay_room = mg_trim_can_repay(&trim, held_us, false);
+#endif
         mg_trim_event_t tev = mg_trim_update(&trim, esp_timer_get_time(), held_us, trim_playing);
         if (tev != MG_TRIM_NONE) {
             char tl[48];
@@ -6087,6 +6104,9 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     mg_settings_t settings;
     load_settings(&settings);
     mg_play_init(&s_play, CONFIG_MUSE_GADGET_BLE_PLAY_BUFFER);
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    s_play.buffer_replies = true;
+#endif
     s_play.shown32 = s_platform.video_shown32;   /* the A/V anchor's reader of the picture */
     /* The output path's depth, for buffer_update's queued ms (A/V sync). */
     s_play.out_us = s_platform.speaker_depth_us ? s_platform.speaker_depth_us() : MG_PLAY_DEPTH_UNKNOWN;
@@ -6188,6 +6208,7 @@ void mg_ble_init(const mg_ble_platform_t *platform)
         .notify = op_notify,
         .disconnect = op_disconnect,
         .capture = op_capture,
+        .voice_enabled = s_platform.voice_enabled,
         .mic_gain = op_mic_gain,
         .settings_changed = op_settings_changed,
         .now_ms = op_now,

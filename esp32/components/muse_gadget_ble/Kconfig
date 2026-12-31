@@ -58,6 +58,18 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
 
     if MUSE_GADGET_BLE_AUDIO
 
+    config MUSE_GADGET_KEEP_WIFI_OWNER
+        bool "Keep an existing Wi-Fi owner until explicit phone setup"
+        depends on !MUSE_GADGET_BLE_STANDALONE && !MUSE_GADGET_BLE_QUEUE
+        depends on !MUSE_GADGET_AUTOMATION && !MUSE_GADGET_TEST_BUILD
+        depends on MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175C
+        default n
+        help
+            Hybrid lab only. A finished Wi-Fi setup without a Bluetooth
+            proof key stays Wi-Fi only. Bluetooth ownership still requires
+            the normal challenge and an authenticated phone. Completing a
+            new Link setup replaces the owner and clears their local data.
+
     config MUSE_GADGET_BLE_PEER_NAME
         bool "Name the connected phone by its GAP Device Name (Status page)"
         default y
@@ -144,6 +156,13 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
                 gets the utterance. Otherwise it goes to Muse over Wi-Fi as
                 before. With neither, it's recorded to the offline queue if
                 the client turned the queue on.
+
+        config MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+            bool "Prefer Wi-Fi, fall back to Bluetooth"
+            help
+                Use the direct Muse connection when it can take a turn.
+                Otherwise apply the automatic Bluetooth, hold and queue
+                rules. A press keeps its route through release.
 
         config MUSE_GADGET_BLE_ROUTE_BLE_ONLY
             bool "BLE only"

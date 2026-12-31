@@ -189,6 +189,10 @@ static bool permitted(void)
     if (s_invalid) return false;
 #endif
     if (!mode) return false;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    /* Do not let phone playback (including a spoken wake phrase) trigger Wi-Fi. */
+    if (muse_voice_phone_busy()) return false;
+#endif
     bool asleep = muse_state_asleep();
     bool usb = asleep && muse_state_power().usb && !muse_state_on_battery();
     return muse_wake_allowed(mode, asleep, usb, muse_ui_face_active(),

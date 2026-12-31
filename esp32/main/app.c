@@ -6862,6 +6862,23 @@ void app_run(void) {
     bool no_node_id = setup_complete && provisioned && !identity_unstored_id_usable()
         && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
     bool no_proof_key = GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;
+#if CONFIG_MUSE_GADGET_KEEP_WIFI_OWNER
+    // A Wi-Fi owner has no BLE proof. Keep the committed marker so mg_glue's
+    // set_up_or_unreadable() keeps rejecting unproven clients. Do not invent
+    // a key, promote a partial setup, or change the Link re-setup transaction.
+    if (setup_keep_wifi_owner(no_proof_key, setup_complete, provisioned, have_wifi, wifi_skipped,
+                              !no_node_id && config_key_lookup("node_id") == CONFIG_KEY_FOUND,
+                              staged == CONFIG_KEY_NOT_FOUND, (!rolled_back || restored) && !owner_wipe)) {
+        ESP_LOGI(TAG, "keeping Wi-Fi pairing, Bluetooth audio needs new phone setup");
+    } else if (no_proof_key && !wifi_skipped) {
+        // Ambiguous legacy state (including a read error). Leave storage
+        // untouched and the owner marker in place. No Wi-Fi credentials
+        // or BLE proof are available to this boot.
+        config_withhold_credentials();
+        provisioned = false;
+        ESP_LOGW(TAG, "cannot verify old Wi-Fi setup, credentials withheld");
+    } else
+#endif
     if (no_node_id || no_proof_key) {
         unusable_setup_t done = unusable_setup_at_boot(no_node_id ? "set up with no node id"
                                                                   : "set up with no proof key");

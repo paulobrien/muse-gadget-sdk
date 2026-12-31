@@ -1172,7 +1172,7 @@ static int live_feed(mg_play_t *q, const mg_play_params_t *pp, const uint8_t *fr
  * start_streaming naming Opus's packet size and no bitrate), at live depths 70 to 100 ms, with the start raised
  * by early underruns (to 50 and 70 ms) and 0 to 15 ms in flight: each stream starts within its credit, plays
  * every frame and never runs dry, and the client is never let past the depth. */
-static void test_live_feed(void)
+static void test_live_feed(bool buffer_replies)
 {
     static uint8_t frames[64 * 1024];
     /* over_ok: how far past the depth a frame may land: 0 for one length; for a mix, its longest less its mean (the
@@ -1220,6 +1220,7 @@ static void test_live_feed(void)
                 for (size_t f = 0; f < 3; f++) {
                     static mg_play_t q;
                     mg_play_init(&q, 16384);
+                    q.buffer_replies = buffer_replies;
                     q.out_us = 30000;
                     q.start_us = starts[s0];
                     mg_play_params_t pp = kinds[k].pp;
@@ -1377,6 +1378,154 @@ static void test_clock_follows_audio(void)
     }
 }
 
+/* Six seconds of numbered mono PCM in 40 ms batches. Two delivery delays,
+ * one near the start and one mid-reply. Both players get the same writes. */
+static void phone_reply(mg_play_t *p, int delay_ticks)
+{
+    mg_play_params_t pcm = { .codec = mg_data_type_audio_pcm, .rate = 16000 };
+    uint8_t batch[1280], out[320];
+    CHECK(mg_play_start(p, &pcm));
+    int sent = 0, played = 0;
+    for (int t = 0; t < 700 && p->state != MG_PLAY_DONE; ++t) {
+        int due = sent * 4 + (sent >= 5 ? delay_ticks : 0) + (sent >= 80 ? delay_ticks : 0);
+        if (sent < 150 && t == due) {
+            memset(batch, ++sent, sizeof(batch));
+            CHECK(mg_play_write(p, batch, sizeof(batch)));
+            if (sent == 150) mg_play_stop(p, true);
+        }
+        size_t n = mg_play_pop(p, out, sizeof(out), MG_PLAY_CHUNK_US);
+        if (n) {
+            CHECK(n == sizeof(out));
+            memset(batch, 1 + played / 4, n);
+            CHECK(!memcmp(batch, out, n));
+            ++played;
+            mg_play_set_pending(p, 0);
+        }
+    }
+    CHECK(played == 600 && p->done_keep && !p->st.writes_dropped);
+}
+
+/* Live sender, 40 ms per write, 100 ms depth. Delay two writes near
+ * the beginning and two later on. Run the real FIFO and trim accounting
+ * with synthetic PCM. A shortened chunk must wait for the next pop. */
+static mg_play_stats_t phone_live(bool protect, int lag)
+{
+    mg_play_t p;
+    mg_trim_t trim;
+    mg_trim_reset(&trim);
+    mg_play_init(&p, 16384);
+    p.buffer_replies = true;
+    p.out_us = 30000;
+    mg_play_params_t pcm = { .codec = mg_data_type_audio_pcm, .rate = 16000, .live_depth_ms = 100 };
+    CHECK(mg_play_start(&p, &pcm));
+    uint8_t batch[1280] = {0}, out[320];
+    int16_t samples[162] = {0};
+    int sent = 0, t = 0;
+    size_t fifo = 0;
+    uint32_t gaps = 0;
+    for (int i = 0; i < 1000 && p.state != MG_PLAY_DONE; i++) {
+        int due = 4 * sent;
+        if (sent == 6) due += 2;
+        if (sent == 18) due += 4;
+        if (sent == 156 || sent == 173) due += lag;
+        if (sent < 220 && t >= due && mg_play_credit(&p, 0) >= sizeof(batch)) {
+            CHECK(mg_play_write(&p, batch, sizeof(batch)));
+            if (++sent == 220) mg_play_stop(&p, true);
+        }
+        size_t n = mg_play_pop(&p, out, sizeof(out), 10000);
+        if (p.st.gap_us != gaps) {
+            mg_trim_owe(&trim, p.st.gap_us - gaps);
+            gaps = p.st.gap_us;
+        }
+        uint32_t held = p.pending_us + p.buffered_us;
+        trim.live_cap_us = p.live_us + p.live_allow_us - p.out_us;
+        trim.live_allow_us = p.live_allow_us;
+        trim.repay_room = mg_trim_can_repay(&trim, held, protect);
+        mg_trim_update(&trim, (int64_t)t * 10000, held, p.state == MG_PLAY_PLAYING && !p.starving);
+        if (n) {
+            fifo += mg_trim_run(&trim, samples, n / 2, 162);
+        } else if (mg_play_concealing(&p)) fifo += 160;
+        if (fifo >= 160) {
+            t += fifo / 160;
+            fifo %= 160;
+            mg_play_set_pending(&p, fifo * 1000000u / 16000);
+        } else if (!n) t++;
+    }
+    CHECK(sent == 220 && p.done_keep && p.st.frames_popped == 220 * 4 && !p.st.writes_dropped);
+    mg_play_stop(&p, false);
+    mg_play_release(&p);
+    return p.st;
+}
+
+static void test_phone_buffer(void)
+{
+    mg_trim_t trim = { .debt = 640 };
+    CHECK(!mg_trim_can_repay(&trim, 60000, true) && mg_trim_can_repay(&trim, 70000, true));
+    CHECK(mg_trim_can_repay(&trim, 20000, false));
+    ++trim.debt;
+    CHECK(mg_trim_can_repay(&trim, 20000, true) && !mg_trim_can_repay(&trim, 10000, true));
+    for (int lag = 0; lag <= 8; ++lag) {
+        mg_play_stats_t before = phone_live(false, lag), after = phone_live(true, lag);
+        printf("phone live %d ms late: %u -> %u ms gaps, %u -> %u underruns\n", lag * 10,
+               before.gap_us / 1000, after.gap_us / 1000, before.underruns, after.underruns);
+        CHECK(after.gap_us < before.gap_us && after.first_wait_us == before.first_wait_us);
+        CHECK(after.underruns <= before.underruns);
+    }
+    mg_play_t p;
+    mg_play_init(&p, 16384);
+    p.out_us = 30000;
+    phone_reply(&p, 4);
+    CHECK(p.st.underruns == 2 && p.st.gap_us == 80000);
+    printf("phone default: wait %u ms, %u gaps, %u ms total\n",
+           p.st.first_wait_us / 1000, p.st.underruns, p.st.gap_us / 1000);
+    mg_play_live_forget(&p);
+    p.buffer_replies = true;
+    phone_reply(&p, 4);
+    CHECK(!p.st.underruns && p.st.first_wait_us == 80000 && p.st.first_held_us == 120000);
+    printf("phone buffered: wait %u ms, %u gaps, %u ms total\n",
+           p.st.first_wait_us / 1000, p.st.underruns, p.st.gap_us / 1000);
+    phone_reply(&p, 7);
+    CHECK(p.st.gap_us == 60000 && !p.st.early_underruns);
+    phone_reply(&p, 7);
+    CHECK(!p.st.gap_us && p.start_us == 180000);
+    phone_reply(&p, 0);
+    CHECK(p.start_us == 170000);
+    for (int i = 0; i < 4; i++) phone_reply(&p, 16);
+    CHECK(p.start_us == MG_PLAY_REPLY_MAX_US);
+    mg_play_live_forget(&p);
+    CHECK(mg_play_start_threshold_us(&p) == MG_PLAY_REPLY_MIN_US);
+
+    uint8_t data[1280] = {0}, out[320];
+    mg_play_params_t pcm = { .codec = mg_data_type_audio_pcm, .rate = 16000 };
+    CHECK(mg_play_start(&p, &pcm));
+    CHECK(mg_play_write(&p, data, 320));
+    for (int i = 0; i < 10; i++) CHECK(!mg_play_pop(&p, out, sizeof(out), 10000));
+    CHECK(mg_play_pop(&p, out, sizeof(out), 10000) == 320);
+    CHECK(p.st.first_wait_us == 100000);
+    CHECK(mg_play_start(&p, &pcm));
+    CHECK(mg_play_write(&p, data, 320));
+    mg_play_stop(&p, true);
+    CHECK(mg_play_pop(&p, out, sizeof(out), 10000) == 320 && !p.st.first_wait_us);
+    CHECK(mg_play_start(&p, &pcm));
+    CHECK(mg_play_write(&p, data, 320));
+    mg_play_stop(&p, false);
+    CHECK(!mg_play_pop(&p, out, sizeof(out), 10000) && !p.len);
+    p.slow_link = true;
+    CHECK(mg_play_start(&p, &pcm));
+    CHECK(mg_play_start_threshold_us(&p) == MG_PLAY_SLOW_START_US);
+    p.keep_open = true;
+    CHECK(mg_play_write(&p, data, sizeof(data)));
+    CHECK(mg_play_pop(&p, out, sizeof(out), 10000) == 320 && p.st.first_live);
+    p.keep_open = false;
+    pcm.live_depth_ms = 70;
+    CHECK(mg_play_start(&p, &pcm));
+    CHECK(mg_play_credit(&p, 0) == sizeof(data));
+    CHECK(mg_play_write(&p, data, sizeof(data)));
+    CHECK(mg_play_pop(&p, out, sizeof(out), 10000) == 320 && p.st.first_live);
+    mg_play_stop(&p, false);
+    mg_play_release(&p);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "resync") == 0) {
@@ -1393,11 +1542,13 @@ int main(int argc, char **argv)
     test_resampler();
     test_check();
     test_ring();
+    test_phone_buffer();
     test_decode();
     test_boost();
     test_tick();
     test_live();
-    test_live_feed();
+    test_live_feed(false);
+    test_live_feed(true);
     test_live_frames_past_the_credit();
     test_clock_follows_audio();
 #if MG_WITH_LC3

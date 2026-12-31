@@ -631,6 +631,9 @@ static void boot(void) {
     atomic_store(&s_token_revoked_reset_pending, false);
     atomic_store(&s_boot_unpair_pending, false);   // RAM: each boot starts without one
     s_base_url[0] = s_noise_host[0] = '\0';
+#if CONFIG_MUSE_GADGET_KEEP_WIFI_OWNER
+    bool restored = false, rolled_back = false, owner_wipe = false;  // no pending journal
+#endif
 #include "app_boot_setup.inc"
     s_boot_setup_complete = setup_complete;
     s_boot_provisioned = provisioned;
@@ -2450,6 +2453,22 @@ static void no_node_id_no_token_goes_out(void) {
 // a setup with no node id does: an update to verify is kept first, then the unpair (the whole setup, Wi-Fi with
 // it); one that can't be kept leaves it for the next boot, never erased under the update.
 static void a_setup_with_no_proof_key(void) {
+#if CONFIG_MUSE_GADGET_KEEP_WIFI_OWNER
+    paired_device();
+    CHECK(config_erase_key("mg_proof_k"), "Wi-Fi setup");
+    for (int i = 0; i < 2; ++i) {
+        reset_counters();
+        boot();
+        CHECK(s_boot_setup_complete && s_boot_provisioned && has("ssid") && has("wifi_others")
+              && has("access_token") && has("refresh_token") && !has("mg_proof_k")
+              && !s_owner_wipes && !s_restarts, "Wi-Fi setup lost or BLE proof invented");
+    }
+    CHECK(config_erase_key("node_id"), "old setup");
+    reset_counters();
+    boot();
+    CHECK(!s_boot_provisioned && has("setup_complete") && has("ssid") && has("access_token")
+          && !s_owner_wipes, "ambiguous setup used credentials or erased data");
+#else
     for (int no_id = 0; no_id < 2; no_id++) {
         // The update can't be kept: nothing erased, no restart into the old image, unset for this boot.
         paired_device();
@@ -2472,6 +2491,7 @@ static void a_setup_with_no_proof_key(void) {
         s_ota_kept = 0;
         atomic_store(&s_ota_pending_verify, false);
     }
+#endif
     // One whose proof key can't be read keeps its setup: a read error never clears an owner's.
     paired_device();
     reset_counters();

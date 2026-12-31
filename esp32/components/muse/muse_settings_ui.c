@@ -1549,6 +1549,15 @@ static void on_wifi_sw(lv_event_t *e)
     muse_settings_set_wifi_on(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+static void on_wifi_row(lv_event_t *e)
+{
+    /* A tap on the switch itself already took the value-changed path. */
+    if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
+    bool on = !muse_settings_wifi_on();
+    lv_obj_set_state(s_wifi_sw, LV_STATE_CHECKED, on);
+    muse_settings_set_wifi_on(on);
+}
+
 static void on_wifi_scan(lv_event_t *e)
 {
     (void)e;
@@ -1823,6 +1832,9 @@ static void build_wifi_page(lv_obj_t *tile)
     s_shown_scan_gen = UINT32_MAX;   /* the lists start empty */
     s_saved_n = -1;
     s_wifi_sw = switch_row(list, "Wi-Fi", muse_settings_wifi_on(), on_wifi_sw);
+    lv_obj_t *wifi_row = lv_obj_get_parent(s_wifi_sw);
+    lv_obj_add_flag(wifi_row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(wifi_row, on_wifi_row, LV_EVENT_CLICKED, NULL);
     s_wifi_status = note(list, "");
 #if MUSE_PHONE_PORTAL
     button(list, "Set up with phone", COLOR_ACCENT, on_phone_portal, NULL);
@@ -1878,7 +1890,8 @@ static void tick_wifi(void)
     muse_theme_set_style_text_color(s_wifi_status, lv_color_hex(w.state == MUSE_WIFI_CONNECTED ? COLOR_OK :
                                                             w.state == MUSE_WIFI_FAILED ? COLOR_WARN : COLOR_DIM), 0);
 
-    bool on = w.state != MUSE_WIFI_OFF;
+    /* The connection can still be up briefly after the user switches it off. */
+    bool on = muse_settings_wifi_on();
     if (on != lv_obj_has_state(s_wifi_sw, LV_STATE_CHECKED)) {
         lv_obj_set_state(s_wifi_sw, LV_STATE_CHECKED, on);
     }
@@ -2040,6 +2053,17 @@ static void tick_hatch(void)
 
 /* ---------- Bluetooth ---------- */
 
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+static void on_bt_voice(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target(e);
+    if (!muse_settings_set_bt_voice(lv_obj_has_state(sw, LV_STATE_CHECKED))) {
+        lv_obj_set_state(sw, LV_STATE_CHECKED, muse_settings_bt_voice());
+        set_text(s_ble_status, "Could not save setting");
+    }
+}
+#endif
+
 static void on_ble_sw(lv_event_t *e)
 {
     muse_ble_phone_setup(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -2056,8 +2080,15 @@ static void build_ble_page(lv_obj_t *tile)
     lv_obj_t *list;
     s_ble = page(tile, "Bluetooth", true, &list);
     s_link_reset_armed_us = 0;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    switch_row(list, "Bluetooth voice", muse_settings_bt_voice(), on_bt_voice);
+    note(list, "Hold Talk to use Wi-Fi first. When unavailable, a paired phone running Muse can answer over Bluetooth. Notes and updates still need Wi-Fi.");
+#endif
     s_ble_sw = switch_row(list, "Phone setup", muse_settings_ble_on(), on_ble_sw);
     s_ble_status = note(list, "");
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    note(list, "Only pair again if needed. Replacing the device can erase notes and settings. Send saved notes first.");
+#endif
     /* Reset the Muse app pairing on the device, two taps within 3 s. */
     button(list, "Reset pairing", COLOR_DANGER, on_link_reset, &s_link_reset_lbl);
     button(list, "Forget paired phones", COLOR_DANGER, on_ble_forget, NULL);

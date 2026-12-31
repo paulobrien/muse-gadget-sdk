@@ -96,6 +96,7 @@ typedef struct {
     void (*disconnect)(void *ctx);
     /* start_mic / stop_mic from the client. */
     void (*capture)(void *ctx, bool start, const mg_audio_format_t *fmt);   /* fmt: start only (else NULL) */
+    bool (*voice_enabled)(void);
     /*
      * The capture's outbox (mg_capq_t): storage for the audio a capture holds
      * while the link can't take it, up to want bytes (*got: what it gives),

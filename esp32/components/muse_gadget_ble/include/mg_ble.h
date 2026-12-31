@@ -113,6 +113,8 @@ typedef struct {
      * isn't offered.
      */
     bool (*speaker_write)(const int16_t *pcm, size_t frames);
+    /* Optional device preference. Must be lock-free, including during a turn. */
+    bool (*voice_enabled)(void);
     /*
      * The audio the output path holds after speaker_write returns (the I2S
      * DMA's buffers), in microseconds, for buffer_update's queued ms (A/V

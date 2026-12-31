@@ -751,6 +751,9 @@ void mg_glue_start(void) {
         .mic_gain = mic_gain,
         .attention = attention,
         .speaker_write = speaker_write,
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        .voice_enabled = muse_settings_bt_voice,
+#endif
         .speaker_depth_us = speaker_depth_us,
         .speaker_clear = muse_audio_speaker_clear,   // the barge-in's touch-down (muse_audio_tx.h)
         .assistant_state = muse_voice_assistant_state,   // the face follows the turn

@@ -405,7 +405,13 @@ void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
 bool muse_voice_call_audio(const int16_t *p,size_t n) {
     assert(n==MUSE_AUDIO_CHUNK);
     if(frame<128) mic_p0[frame]=p[0];
-    if (scenario==84) assert(p[0] == 100+frame || p[0] == (100+frame)*8/256);   /* full level, or attenuated */
+    if (scenario==451) {
+        /* The hold gate delivers the buffered prefix before the current mic frame. */
+        static int previous;
+        assert(p[0]>100 && p[0]<=100+frame && p[0]>previous);
+        if (!delivered) assert(p[0]<100+frame);
+        previous=p[0];
+    } else if (scenario==84) assert(p[0] == 100+frame || p[0] == (100+frame)*8/256);   /* full level, or attenuated */
     else if (scenario<41 || scenario>43) assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));   /* 41-43: the pre-roll's earlier frames */
     if (muse_voice_ptt_call()) assert(held&&!need_end&&!hold_status);
     if(fail_accept) return false;
@@ -416,6 +422,11 @@ bool muse_voice_call_audio(const int16_t *p,size_t n) {
 static char caption_after_flush[sizeof(caption)];   /* 94: the caption once a barge-in's flush has played out */
 size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
     *flushed=false;
+    if (scenario==451 && frame>=42 && frame<=45) {
+        assert(!held && !need_end);
+        for (size_t i=0;i<n;i++) p[i]=12345;
+        return n;
+    }
     if(scenario==94 && frame==5) *flushed=true;   /* the reply barged in on */
     if(scenario==392 && frame==20) { *flushed=true; return 0; }   /* tapped away (a device barge-in): flushed */
     if(reply_sounds()) {
@@ -482,6 +493,7 @@ muse_voice_call_ev_t muse_voice_call_event(char *p,size_t n) {
     if (scenario>=12 && scenario<=14 && frame==4 && !ended_event) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
+    if (scenario==451 && !need_end) return MUSE_VOICE_CALL_EV_NONE;
     if (!ended_event && ((need_end && scenario!=7) ||
                          (frame>=(scenario==1?22:(scenario>=82 && scenario<=84) || scenario==96 || (scenario>=390 && scenario<=395)?120:16) && scenario!=7) ||
                          (scenario==3 && frame==2))) {
@@ -766,6 +778,34 @@ static mg_route_t route_press(mg_policy_t policy, bool client, bool wifi, bool q
 int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    if (scenario>=451 && scenario<=453) {
+        route_policy = MG_POLICY_WIFI_FIRST;
+        ready = scenario!=452;
+        client_ready = true;
+        clock_us = 1000000;
+        terminate_task = true;
+        terminate_after = 90;
+        post(MUSE_PTT_DOWN,false);
+        up_at_frame = scenario==453 ? 5 : 30;
+        if (scenario==451) { down_at_frame=50; down_up_after=2; }
+        int outcome=setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        assert(outcome==1 && !notes);
+        if (scenario==452) {
+            assert(mg_route_seen==MG_ROUTE_BLE && mg_begins==1 && mg_frames>0 && !starts);
+            assert(gestures_down==1 && gestures_up==1 && !strcmp(mg_order,"DUE"));
+        } else {
+            assert(mg_route_seen==MG_ROUTE_WIFI && !mg_begins && starts==1);
+            assert(!gestures_down && !gestures_up && !mg_order[0]);
+            if (scenario==451) {
+                assert(ptt_starts==1 && delivered>0 && ends==1 && !held && ended_event);
+                assert(speaker_at[42]==12345 && speaker_at[45]==12345);
+            } else assert(!ptt_starts);
+        }
+        return 0;
+    }
+#endif
 #if CONFIG_MUSE_RESEND_NOTES
     if(scenario>=210 && scenario<=218) {
         /* Notes that didn't send (CONFIG_MUSE_RESEND_NOTES): this build keeps

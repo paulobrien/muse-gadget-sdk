@@ -161,6 +161,10 @@ int muse_settings_text_size(void);
 void muse_settings_set_text_size_default(int size);
 bool muse_settings_wifi_on(void);
 bool muse_settings_ble_on(void);
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+bool muse_settings_bt_voice(void);
+bool muse_settings_set_bt_voice(bool on);
+#endif
 /* StopWatch: false selects realtime PTT; true selects voice notes only. */
 bool muse_settings_voice_notes(void);
 #if CONFIG_MUSE_S3_CONVERSATION

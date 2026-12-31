@@ -96,3 +96,13 @@ static inline setup_boot_action_t setup_boot_action(bool setup_complete, bool pr
     if (!have_wifi && wifi_without_pairing && !wifi_skipped) return SETUP_BOOT_CLEAR_NO_WIFI;
     return SETUP_BOOT_KEEP;
 }
+
+/* A committed Wi-Fi setup from before BLE audio can still serve Wi-Fi.
+ * This is a storage decision only. It never grants Bluetooth ownership. */
+static inline bool setup_keep_wifi_owner(bool missing_proof, bool setup_complete,
+                                         bool provisioned, bool have_wifi, bool wifi_skipped,
+                                         bool stored_id, bool unstaged, bool recovered)
+{
+    return missing_proof && setup_complete && provisioned && have_wifi && !wifi_skipped
+        && stored_id && unstaged && recovered;
+}

@@ -2759,6 +2759,10 @@ static void cmd_stream_audio(mg_proto_t *p, const uint8_t *a, size_t n)
             send_error(p, mg_command_stream_audio, mg_error_code_proof_required);
             return;
         }
+        if (p->ops.voice_enabled && !p->ops.voice_enabled()) {
+            send_error(p, mg_command_stream_audio, mg_error_code_busy);
+            return;
+        }
         if (p->call.held &&
             (p->call.state == mg_live_call_state_connecting || p->call.state == mg_live_call_state_live)) {
             /* Nothing of a call held behind the keypad reaches the gadget before the unlock, its speech
@@ -3590,6 +3594,11 @@ bool mg_proto_play_held(const mg_proto_t *p)
 
 void mg_proto_stream_tick(mg_proto_t *p)
 {
+    /* Drop buffered data too, so switching voice back on cannot replay it. */
+    if (p->ops.voice_enabled && !p->ops.voice_enabled()) {
+        stream_abort(p, p->connected && mg_proto_ready(p));
+        return;
+    }
     mg_play_t *pl = p->cfg.play;
     if (p->flush_update_owed && p->connected) {
         /* A flush's update (stream or not: the client asked): first, as the flush's answer. */
@@ -4642,6 +4651,10 @@ static bool call_mic_ignored(const mg_proto_t *p)
 
 static void cmd_start_mic(mg_proto_t *p, const uint8_t *a, size_t n)
 {
+    if (p->ops.voice_enabled && !p->ops.voice_enabled()) {
+        send_error(p, mg_command_start_mic, mg_error_code_busy);
+        return;
+    }
     if (call_mic_ignored(p)) {
         p->call.mic_ignored = true;
         return;

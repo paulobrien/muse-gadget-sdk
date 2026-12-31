@@ -73,6 +73,9 @@ static EXT_RAM_BSS_ATTR muse_echo_probe_t s_echo_probe;
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 #include "mg_voice.h"
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+#include "mg_ble.h"
+#endif
 #include "mgcommands.h"
 #include "muse_link.h"   /* set up for the no-route caption */
 #else
@@ -1297,6 +1300,29 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
 
 static void go_idle(const char *caption);
 
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+typedef struct {
+    unsigned peak, muted_chunks, write_errors;
+} wifi_playback_t;
+
+static void wifi_playback_note(wifi_playback_t *p, const int16_t *buf, size_t n, int result)
+{
+    if (!n) return;   /* exclude padding between messages */
+    for (size_t i = 0; i < n; ++i) {
+        unsigned magnitude = (unsigned)abs((int)buf[i]);
+        if (magnitude > p->peak) p->peak = magnitude;
+    }
+    if (!muse_settings_speaker_on() || !muse_settings_volume() || muse_motion_quiet()) ++p->muted_chunks;
+    if (result != ESP_OK) ++p->write_errors;
+}
+
+static void wifi_playback_report(const wifi_playback_t *p)
+{
+    ESP_LOGI("mg.voice", "wifi reply: peak=%u muted_chunks=%u write_errors=%u",
+             p->peak, p->muted_chunks, p->write_errors);
+}
+#endif
+
 /*
  * Plays Muse's reply as it arrives, with its text as the caption. Returns
  * true if interrupted by a new press. *delivered: the VM has the note.
@@ -1322,6 +1348,9 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
     char incomplete[sizeof(text)] = "";   /* DONE's reason a reply was cut short (#115) */
     bool done = false, speaking = false, replied = false;
     size_t played = 0;
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    wifi_playback_t playback = {0};
+#endif
     int progress_message = -1;
     int progress_logged = -1;
     float progress = 0;
@@ -1414,7 +1443,11 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
             reply_shape(buf, n);
 #endif
             muse_state_set_level(muse_audio_level(buf, n));
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+            wifi_playback_note(&playback, buf, n, muse_audio_write(buf, n));
+#else
             muse_audio_write(buf, n);
+#endif
             last_audio_us = esp_timer_get_time();
             played += n;
         } else if (done) {
@@ -1469,6 +1502,9 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
     muse_wakeword_set_playback(false);
     ESP_LOGI(TAG, "muse reply: %.2fs of audio, %.2fs total", (double)played / MUSE_AUDIO_RATE,
              (esp_timer_get_time() - t0) / 1e6);
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    wifi_playback_report(&playback);
+#endif
     if (incomplete[0]) {
         /* A capped reply says so (#115), and the caption stays up. */
         ESP_LOGW(TAG, "muse: %s", incomplete);
@@ -2274,6 +2310,14 @@ static void call_input(call_ui_t *c)
         }
         if (ev.epoch != c->input_epoch) continue;
         if (c->hung_up) continue;
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+        /* One hold per direct call. The next press ends it, so the next
+         * question gets a fresh route decision even after Wi-Fi drops. */
+        if (c->ptt && ev.type == MUSE_PTT_DOWN) {
+            c->hung_up = true;
+            continue;
+        }
+#endif
         if (ev.type == MUSE_PTT_END_CALL || (!c->ptt && ev.type == MUSE_PTT_DOWN)) {
             c->hung_up = true;
         } else if (c->ptt && ev.type == MUSE_PTT_DOWN) {
@@ -2363,8 +2407,9 @@ static void run_call(bool ptt, size_t waking_chunks)
      * them. The ring isn't the reply's: it follows the mic alone. */
     bool reply_turn = false;
     int64_t reply_heard_at = 0;   /* the reply last sounded, or a caption of it was up */
-    int64_t say_again_until = 0;   /* CAPTION_SAY_AGAIN shows (a hint) until then */
-    unsigned say_again_press = 0;  /* the press it came in; a later one clears it */
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    wifi_playback_t playback = {0};
+#endif
 #if CONFIG_LV_USE_SNAPSHOT
     int64_t last_write = 0, longest_write_gap = 0;
     unsigned empty_during_speech = 0, write_errors = 0;
@@ -2422,7 +2467,9 @@ static void run_call(bool ptt, size_t waking_chunks)
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
-#if CONFIG_MUSE_S3_CONVERSATION
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+                muse_state_set_caption(ptt ? "Release to send. Press again to end." : "In a call, press to hang up");
+#elif CONFIG_MUSE_S3_CONVERSATION
                 muse_state_set_caption(ptt ? "Hold BOOT to talk. Tap avatar to end." : "In a call, press to hang up");
 #else
                 muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
@@ -2577,6 +2624,9 @@ static void run_call(bool ptt, size_t waking_chunks)
         }
 #endif
         esp_err_t written = muse_audio_write(playout, n ? n : MUSE_AUDIO_CHUNK);
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+        wifi_playback_note(&playback, playout, n, written);
+#endif
 #if CONFIG_MUSE_S3_CONVERSATION
         bool sound=false;
         if (written==ESP_OK && muse_settings_speaker_on() && !muse_motion_quiet()) {
@@ -2658,7 +2708,9 @@ static void run_call(bool ptt, size_t waking_chunks)
             c.release_until || c.awaiting || status.sending ? MUSE_VOICE_VIEW_THINKING :
             status.working ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_READY;
         if (ptt && view == MUSE_VOICE_VIEW_READY && muse_voice_call_view() != view) {
-#if CONFIG_MUSE_S3_CONVERSATION
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+            muse_state_set_caption("Press talk to end");
+#elif CONFIG_MUSE_S3_CONVERSATION
             muse_state_set_caption("Hold BOOT to talk. Tap avatar to end.");
 #else
             muse_state_set_caption("Hold yellow to talk");
@@ -2703,13 +2755,20 @@ static void run_call(bool ptt, size_t waking_chunks)
             muse_state_set_level(0);
             call_view(MUSE_VOICE_VIEW_SPEAKING);
             muse_state_set_level(muse_audio_level(out, n));
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+            wifi_playback_note(&playback, out, n, muse_audio_write(out, n));
+#else
             muse_audio_write(out, n);
+#endif
         }
 #if MUSE_REPLY_SOUND
         reply_finish();
 #endif
     }
     muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    wifi_playback_report(&playback);
+#endif
 #if CONFIG_MUSE_S3_CONVERSATION
     stats_end();
 #endif
@@ -2757,12 +2816,19 @@ typedef enum {
 } face_t;
 
 static volatile int s_face_pending = -1;   /* the client's latest mg_assistant_state_t, -1 none */
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+static _Atomic(face_t) s_face;
+#else
 static face_t s_face;
+#endif
 static int64_t s_face_until;
 static bool s_face_playing;
 
 void muse_voice_assistant_state(uint8_t state)
 {
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (!muse_settings_bt_voice() || muse_voice_wifi_busy()) return;
+#endif
     s_face_pending = state;
     muse_state_nudge();   /* wakes a resting voice task */
 }
@@ -2806,6 +2872,17 @@ static void face_show(face_t face)
 /* Applies the client's state, playback and timeouts. */
 static void face_update(void)
 {
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (!muse_settings_bt_voice()) {
+        s_face_pending = -1;
+        if (s_face != FACE_NONE || s_face_playing) {
+            s_face_playing = false;
+            muse_state_set_level(0);
+            face_show(FACE_NONE);
+        }
+        return;
+    }
+#endif
     bool playing = mg_voice_audible();   /* audio playing, not the stream open (a Live call keeps one open) */
     if (playing != s_face_playing) {
         s_face_playing = playing;
@@ -2892,6 +2969,42 @@ static bool postroll_cut_by_press(void)
     return false;
 }
 
+static bool wifi_turn_ready(void)
+{
+    if (!muse_hatch_ready()) return false;
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST && CONFIG_MUSE_HATCH
+    /* The voice session can accept a queued request while still reconnecting.
+     * Prefer a ready phone during that interval. Without a phone the router
+     * still lets Wi-Fi reconnect on demand. */
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (!muse_voice_call_ready()) return false;
+#endif
+    muse_hatch_status_t status;
+    muse_hatch_status(&status);
+    return status.state == MUSE_HATCH_REACHABLE;
+#else
+    return true;
+#endif
+}
+
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+bool muse_voice_phone_busy(void)
+{
+    return mg_voice_capturing() || mg_voice_playing() || call_on() || s_face == FACE_THINKING;
+}
+
+/* The selected turn takes precedence over a network reconnecting mid-reply.
+ * Read state only. Picking a route would probe the encoder and log a press. */
+const char *muse_voice_transport(void)
+{
+    if (muse_voice_in_call()) return "Wi-Fi";
+    if (muse_voice_phone_busy() || s_face == FACE_RESPONDING) return "BT";
+    if (wifi_turn_ready()) return "Wi-Fi";
+    if (muse_settings_bt_voice() && mg_ble_ptt_ready() && mg_ble_output_ok()) return "BT";
+    return "";
+}
+#endif
+
 static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake)
 {
     (void)wake;   /* a waking press passed the hold threshold too */
@@ -2912,7 +3025,13 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
         muse_state_set_progress(0);
         muse_state_set_caption(ble ? "" : "Recording for later");
     }
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    muse_wakeword_set_ptt_turn(true);
+#endif
     if (!mg_voice_begin(route, from_client)) {
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        muse_wakeword_set_ptt_turn(false);
+#endif
         go_idle(ble ? "Open Muse app" : "Couldn't record");
         return;
     }
@@ -2981,6 +3100,9 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
      * turn that reached the client is kept. */
     bool keep = true;
     mg_voice_end(keep);
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    muse_wakeword_set_ptt_turn(false);
+#endif
     /* The bench guard (ptt.minrise): a held turn that never rose went nowhere. */
     bool unsent = ble && !from_client && mg_voice_turn_dropped();
     if (ble && mg_voice_turn_queued()) {
@@ -3120,6 +3242,9 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_LONG_NOTES
             if (muse_journal_pending()) {
                 AT("voice notes");
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+                claim_audio(true);
+#endif
                 set_resting(false);
                 atomic_store(&s_wifi_turn, true);
                 muse_wifi_power(MUSE_WIFI_FULL);
@@ -3338,7 +3463,16 @@ static void voice_task(void *arg)
         /* The voice transport, picked at the press: the BLE client, the
          * offline queue, or Muse over Wi-Fi. With none the mic never opens. */
         /* A wake word turn is a voice note to Muse over Wi-Fi, never a client's. */
-        mg_route_t route = synthetic ? MG_ROUTE_WIFI : mg_voice_route(muse_hatch_ready());
+        mg_route_t route = synthetic ? MG_ROUTE_WIFI : mg_voice_route(wifi_turn_ready());
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST && CONFIG_MUSE_REALTIME_VOICE
+        /* The SDK's ordinary Wi-Fi note reply is caption-paced silence.
+         * Only a real Wi-Fi press uses the live push-to-talk voice client. */
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        ptt = ptt && !synthetic && route == MG_ROUTE_WIFI;
+#else
+        ptt = !synthetic && route == MG_ROUTE_WIFI;
+#endif
+#endif
         if (route == MG_ROUTE_NONE) {
             pending_down = false;
             muse_input_clear_call_pending(s_press_mark);
@@ -3375,7 +3509,7 @@ static void voice_task(void *arg)
             s_settle = 0;
             s_pre_fill = 0;   /* the seed is its pre-roll */
         }
-#if CONFIG_MUSE_S3_CONVERSATION
+#if CONFIG_MUSE_S3_CONVERSATION || (CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST && CONFIG_MUSE_REALTIME_VOICE)
         // Preserve short BOOT for hands-free. Never send pre-press audio.
         if (ptt && !synthetic && !wake && !pending_down) {
             bool tap=false;
@@ -3451,9 +3585,16 @@ static void voice_task(void *arg)
             mg_voice_held_begin();
         }
 #endif
-        /* Held past the threshold: now a client hears the press, ahead of its
-         * audio (a wake word turn has no press). */
-        if (!synthetic) {
+        /* A phone can act on button_down even without mic packets. Keep a
+         * direct Wi-Fi turn local, including the matching release. */
+        bool notify_client = !synthetic;
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+        if (route == MG_ROUTE_WIFI) {
+            notify_client = false;
+            ESP_LOGI("mg.voice", "direct Wi-Fi hold, no phone gesture");
+        }
+#endif
+        if (notify_client) {
             gesture_down();
         }
         /* Push-to-talk holds the speaker: a client's playback stops

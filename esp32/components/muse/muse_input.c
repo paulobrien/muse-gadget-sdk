@@ -143,7 +143,7 @@
 #if CONFIG_MUSE_GADGET_BLE_OPUS
 #include "mg_opus_bench.h"   /* >opus.bench */
 #endif
-#if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+#if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL || CONFIG_MUSE_SQUARE_BT_VOICE
 #include "mg_ble.h"
 #endif
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
@@ -3246,6 +3246,17 @@ static bool console_command(char *line, bool whole)
         int secs;
         muse_call_phase_t phase = muse_call_phase(&secs);
         printf("@call %s %d volume %d\n", muse_call_phase_name(phase), secs, muse_call_volume());
+        fflush(stdout);
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (!strcmp(line, "voice.route")) {
+        /* Read the same indicator as the face, without simulating a press. */
+        printf("@route {\"transport\":\"%s\",\"voice\":%d,\"phone\":%d,\"ptt\":%d,"
+               "\"conversation\":%d,\"busy\":%d}\n", muse_voice_transport(),
+               muse_settings_bt_voice(), mg_ble_connected(), mg_ble_ptt_ready() && mg_ble_output_ok(),
+               muse_settings_conversation(), muse_voice_phone_busy() || muse_voice_wifi_busy());
         fflush(stdout);
         return true;
     }

@@ -51,6 +51,8 @@ static const char *TAG = "mg.voice";
 #define POLICY MG_POLICY_BLE_ONLY   /* standalone: there's no Wi-Fi path */
 #elif CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_ONLY
 #define POLICY MG_POLICY_WIFI_ONLY
+#elif CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+#define POLICY MG_POLICY_WIFI_FIRST
 #else
 #define POLICY MG_POLICY_AUTO
 #endif
@@ -82,7 +84,7 @@ static void *big_alloc(size_t n)
 
 mg_route_t mg_voice_route(bool wifi_ready)
 {
-    if (!mg_active()) {
+    if (!mg_voice_enabled()) {
         /* As if the option were off; standalone has nowhere else to send it. */
         return MG_STANDALONE ? MG_ROUTE_NONE : MG_ROUTE_WIFI;
     }
@@ -116,7 +118,7 @@ mg_route_t mg_voice_route(bool wifi_ready)
 
 bool mg_voice_gesture(bool down)
 {
-    if (!mg_active()) {
+    if (!mg_active() || (down && !mg_voice_enabled())) {
         return false;
     }
     mg_lock();
@@ -380,7 +382,7 @@ bool mg_voice_capture_requested(void)
      * window never begins (the link wasn't ready, the voice task was busy): the client asks again after a new
      * press. On the 64-bit clock, so it never comes back around. */
     bool stale = req->requested && esp_timer_get_time() - req->armed_us > MG_PRESS_WINDOW_MS * 1000LL;
-    if (stale) {
+    if (stale || !mg_voice_enabled()) {
         req->requested = false;
     }
     bool r = req->requested && mg_proto_ready(mg_proto_get());
@@ -404,7 +406,7 @@ static bool begin(mg_route_t route, bool from_client);
 
 bool mg_voice_begin(mg_route_t route, bool from_client)
 {
-    if (!mg_active()) {
+    if (!mg_voice_enabled()) {
         return false;
     }
     mg_lock();
@@ -544,7 +546,7 @@ static bool queue_out(size_t n)
 
 bool mg_voice_audio(const int16_t *pcm, size_t frames)
 {
-    if (s_route == MG_ROUTE_NONE) {
+    if (s_route == MG_ROUTE_NONE || !mg_voice_enabled()) {
         return false;
     }
     if (esp_timer_get_time() - s_start_us > MG_MAX_UTTERANCE_S * 1000000LL) {

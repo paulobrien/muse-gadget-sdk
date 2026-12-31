@@ -217,6 +217,11 @@ int32_t mg_play_frames_us(const mg_play_params_t *pp, const uint8_t *d, size_t l
 
 uint32_t mg_play_start_threshold_us(const mg_play_t *p)
 {
+    if (p->buffer_replies) {
+        if (p->keep_open || p->live_us) return MG_PLAY_REPLY_LIVE_US;
+        uint32_t floor = p->slow_link ? MG_PLAY_SLOW_START_US : MG_PLAY_REPLY_MIN_US;
+        return p->start_us > floor ? p->start_us : floor;
+    }
     return p->start_us > MG_PLAY_PREBUFFER_US ? p->start_us : MG_PLAY_PREBUFFER_US;
 }
 
@@ -226,6 +231,21 @@ static void adapt_start(mg_play_t *p)
     bool skip = p->start_skip;
     p->start_skip = false;
     if (skip || p->stream_call || !p->st.frames_popped) {
+        return;
+    }
+    if (p->buffer_replies) {
+        /* Don't learn from a credit-limited client, a barge-in or a short
+         * clean clip. Count later gaps too, including radio stalls mid-word. */
+        if (p->live_us || p->st.flushes || !p->done_keep) return;
+        uint32_t base = p->start_us > MG_PLAY_REPLY_MIN_US ? p->start_us : MG_PLAY_REPLY_MIN_US;
+        if (p->st.gap_us) {
+            uint32_t extra = p->st.gap_us > 80000 ? 80000 : p->st.gap_us;
+            base += extra < MG_PLAY_START_STEP_UP_US ? MG_PLAY_START_STEP_UP_US : extra;
+            p->start_us = base < MG_PLAY_REPLY_MAX_US ? base : MG_PLAY_REPLY_MAX_US;
+        } else if (p->in_us >= MG_PLAY_EARLY_US && base > MG_PLAY_REPLY_MIN_US) {
+            p->start_us = base - MG_PLAY_START_STEP_DOWN_US;
+            if (p->start_us < MG_PLAY_REPLY_MIN_US) p->start_us = MG_PLAY_REPLY_MIN_US;
+        }
         return;
     }
     uint32_t cur = mg_play_start_threshold_us(p), next = cur;
@@ -290,7 +310,7 @@ void mg_play_live_forget(mg_play_t *p)
 {
     p->live_allow_us = 0;
     p->live_clean_us = 0;
-    /* Adaptive start: a new connection starts at 30 ms, and the last link's stream isn't judged. */
+    /* A new connection starts at its default and ignores the old link's stream. */
     p->start_us = 0;
     p->start_note = NULL;
     p->start_skip = true;
@@ -407,6 +427,9 @@ bool mg_play_write(mg_play_t *p, const uint8_t *data, size_t len)
     p->buffered_us += (uint32_t)us;
     p->in_bytes += len;
     p->in_us += (uint32_t)us;
+    if (!p->st.frames_popped && p->len == len && frames) {
+        p->st.first_wait_us = p->st.clock_us;   /* timestamp until the first pop */
+    }
     p->st.frames_in += frames;
     p->write_clock_us = p->st.clock_us;
     p->wr_total += (uint32_t)len;
@@ -579,10 +602,12 @@ size_t mg_play_pop(mg_play_t *p, uint8_t *out, size_t cap, uint32_t chunk_us)
          * the start is 150 ms, or the clip's end of data when it's shorter (no data for 100 ms). */
         if (p->len < p->size / 2) {
             bool slow = p->slow_link && !p->keep_open && !p->live_us;   /* a live stream paces live */
-            /* Adaptive start: a reply outside a call starts at start_us; a call's at 30 ms. */
-            uint32_t need = slow ? MG_PLAY_SLOW_START_US : p->keep_open ? MG_PLAY_PREBUFFER_US
-                                                                        : mg_play_start_threshold_us(p);
-            bool ended = slow && p->len && at - p->write_clock_us >= MG_PLAY_SLOW_END_US;
+            uint32_t need = mg_play_start_threshold_us(p);
+            if (!p->buffer_replies && slow) need = MG_PLAY_SLOW_START_US;
+            if (!p->buffer_replies && p->keep_open) need = MG_PLAY_PREBUFFER_US;
+            /* Let a short reply play even if its sender waits for playback
+             * before sending stop. Explicit keep drains immediately. */
+            bool ended = (slow || p->buffer_replies) && p->len && at - p->write_clock_us >= MG_PLAY_SLOW_END_US;
             if (p->live_us) {
                 /* A live stream's credit lets the buffer reach its depth less the output path, no more when
                  * nothing is in flight: a start that needs more would wait for bytes it never grants. The credit
@@ -663,6 +688,11 @@ size_t mg_play_pop(mg_play_t *p, uint8_t *out, size_t cap, uint32_t chunk_us)
         p->buffered_us = p->buffered_us > us ? p->buffered_us - us : 0;
         n += fb;
         got_us += us;
+        if (!p->st.frames_popped) {
+            p->st.first_held_us = p->buffered_us + us;
+            p->st.first_wait_us = at - p->st.first_wait_us;
+            p->st.first_live = p->keep_open || p->live_us;
+        }
         p->st.frames_popped++;
     }
     if (p->keep_open) {

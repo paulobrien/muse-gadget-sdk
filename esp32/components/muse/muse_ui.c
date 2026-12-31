@@ -893,7 +893,14 @@ static void set_pair_ok(pair_ok_t card)
     /* A generous hit area: the control and its ring, and a margin of a tenth of the screen's shorter side. */
     lv_obj_set_ext_click_area(s_pair_code, on ? (s_w < s_h ? s_w : s_h) / 10 : 0);
     lv_obj_set_style_border_width(s_pair_code, on ? 2 : 0, 0);
+#if AMOLED_FACE
+    /* Keep the six wide gaps for the passkey. Move the 36 px between
+     * "Confirm" letters into the padding so its touch target stays wide. */
+    lv_obj_set_style_text_letter_space(s_pair_code, on ? 0 : 6, 0);
+    lv_obj_set_style_pad_hor(s_pair_code, on ? 32 : 0, 0);
+#else
     lv_obj_set_style_pad_hor(s_pair_code, on ? 14 : 0, 0);
+#endif
     lv_obj_set_style_pad_ver(s_pair_code, on ? 4 : 0, 0);
 }
 static lv_obj_t *s_upd_bar;   /* the update's bar, made at the first update (none before) */
@@ -4167,6 +4174,9 @@ static void update_chrome(float now)
     bool joining = w.state == MUSE_WIFI_CONNECTING || w.state == MUSE_WIFI_FAILED;
     const char *wifi = w.state == MUSE_WIFI_CONNECTED ||
                        (joining && (muse_board->epaper || (int)(now * 2) % 2 == 0)) ? LV_SYMBOL_WIFI : "";
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    wifi = muse_voice_transport();
+#endif
     if (strcmp(wifi, lv_label_get_text(s_wifi_icon)) != 0) {
         lv_label_set_text(s_wifi_icon, wifi);
     }
@@ -4225,6 +4235,11 @@ static void update_chrome(float now)
     b.state = link >= MG_LINK_SESSION ? MUSE_BLE_CONNECTED : MUSE_BLE_ADVERTISING;
 #endif
     const char *ble = b.state != MUSE_BLE_OFF ? LV_SYMBOL_BLUETOOTH : "";
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    /* A provisioning connection by itself cannot carry voice. */
+    ble = "";
+    if (strcmp(wifi, "BT") == 0) s_idle_name = "Ready";
+#endif
     if (strcmp(ble, lv_label_get_text(s_ble_icon)) != 0) {
         lv_label_set_text(s_ble_icon, ble);
         muse_theme_set_style_text_color(s_ble_icon, lv_color_hex(b.state == MUSE_BLE_CONNECTED ? COLOR_ACCENT : COLOR_DIM), 0);

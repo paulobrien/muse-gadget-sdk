@@ -25,6 +25,7 @@
 
 /* mg_ble_init() succeeded; nothing else here may be used before. */
 bool mg_active(void);
+bool mg_voice_enabled(void);
 
 /* Serializes every use of the protocol state. Recursive. */
 void mg_lock(void);

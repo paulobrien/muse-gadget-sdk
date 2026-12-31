@@ -50,7 +50,7 @@ if(CONFIG_MUSE_ENABLED)
         "muse_settings.c"
         "muse_text.c"
         "muse_lang.c")
-    if(CONFIG_MUSE_GADGET_BLE_AUDIO)
+    if(CONFIG_MUSE_GADGET_BLE_AUDIO AND NOT CONFIG_MUSE_SQUARE_BT_VOICE)
         # The passcode lock, with the v1.0 home (muse_home_ui.h): without them, the headers' stubs.
         list(APPEND srcs
             "muse_passcode_core.c"  # its rules, pure C
@@ -101,12 +101,12 @@ if(CONFIG_MUSE_ENABLED)
         # The LVGL UI: the face, home, menu, Settings, keypad and passcode screens. The v1.0 home's icon set and
         # passcode screens only with BLE gadget audio (muse_home_ui.h).
         list(APPEND srcs "muse_ui.c")
-        if(CONFIG_MUSE_GADGET_BLE_AUDIO)
+        if(CONFIG_MUSE_GADGET_BLE_AUDIO AND NOT CONFIG_MUSE_SQUARE_BT_VOICE)
             list(APPEND srcs "muse_icons.c")
         endif()
         list(APPEND srcs "muse_home.c" "muse_type.c" "muse_touch.c"
                          "muse_options_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c")
-        if(CONFIG_MUSE_GADGET_BLE_AUDIO)
+        if(CONFIG_MUSE_GADGET_BLE_AUDIO AND NOT CONFIG_MUSE_SQUARE_BT_VOICE)
             list(APPEND srcs "muse_passcode_ui.c")
         endif()
         list(APPEND srcs "muse_lv_mem.c")
