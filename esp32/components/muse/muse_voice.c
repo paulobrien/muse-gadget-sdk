@@ -3005,15 +3005,18 @@ static bool wifi_turn_ready(void)
 {
     if (!muse_hatch_ready()) return false;
 #if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST && CONFIG_MUSE_HATCH
-    /* The voice session can accept a queued request while still reconnecting.
-     * Prefer a ready phone during that interval. Without a phone the router
-     * still lets Wi-Fi reconnect on demand. */
 #if CONFIG_MUSE_REALTIME_VOICE
     if (!muse_voice_call_ready()) return false;
 #endif
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    /* The same predicate drives the display and the physical press. The
+     * session can open on demand and queue microphone input as it connects. */
+    return !muse_hatch_direct_failed();
+#else
     muse_hatch_status_t status;
     muse_hatch_status(&status);
     return status.state == MUSE_HATCH_REACHABLE;
+#endif
 #else
     return true;
 #endif

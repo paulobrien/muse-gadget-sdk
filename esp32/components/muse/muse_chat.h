@@ -79,6 +79,11 @@ void muse_hatch_set_resting(bool resting);
 /* Token set and Wi-Fi up: a press can start a turn. */
 bool muse_hatch_ready(void);
 
+#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_HATCH
+/* A retry in progress retains the last failure until a successful connection. */
+bool muse_hatch_direct_failed(void);
+#endif
+
 /* Press: connects if needed and starts streaming speech to the VM. */
 void muse_hatch_turn_begin(void);
 /* 16 kHz mono speech, in order, from press to release. */

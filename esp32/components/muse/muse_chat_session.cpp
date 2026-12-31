@@ -1342,6 +1342,11 @@ static bool ensure_connected(void)
         break;
     }
     ESP_LOGW(TAG, "connect failed: %s", err);
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    /* An on-demand connect after an idle close has no scheduled retry.
+     * Re-arm the existing backoff so a ready phone cannot mask recovery. */
+    if (s_auto_next_us == INT64_MAX) s_auto_next_us = now_us() + s_auto_backoff_us;
+#endif
     muse_hatch_report(MUSE_HATCH_UNREACHABLE, err);
     return false;
 }
@@ -3443,6 +3448,12 @@ static void drop_connection(const char *why)
         muse_hatch_report(MUSE_HATCH_UNREACHABLE, device_auth_error(device));
         return;
     }
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (muse_wifi_connected()) {
+        muse_hatch_report(MUSE_HATCH_UNREACHABLE, "Connection lost");
+        return;
+    }
+#endif
     muse_hatch_report(MUSE_HATCH_UNTESTED, "");
 }
 
