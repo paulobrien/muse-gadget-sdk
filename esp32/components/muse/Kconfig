@@ -938,13 +938,14 @@ if MUSE_REALTIME_VOICE
         default n
 
     config MUSE_ROUND_TERMINATION_25MA
-        bool "Local 1.75C trial: enable an existing 25 mA termination threshold"
+        bool "1.75C: enable the existing 25 mA cutoff on matching chargers"
         depends on MUSE_BOARD_WAVESHARE_S3_175C && MUSE_COMMUNITY_OTA
         default n
         help
-            For a verified cell on the 4.10 V, 200 mA test board only.
+            Only for the 32 MiB 1.75C with the tested 4.10 V, 200 mA charger
+            profile. Check the battery specification before installation.
             The PMU setting can survive an ESP restart and firmware rollback.
-            Leave disabled for distributed builds.
+            The community 1.4.4 package opts in for this board only.
 
     config MUSE_LONG_NOTES
         bool

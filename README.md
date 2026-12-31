@@ -23,7 +23,14 @@ Settings → Sound → Speech switches between Original and Enhanced (the defaul
 formerly Smooth+). To [teach a custom wake phrase](https://muse-gadget-flasher.pages.dev/#wake),
 turn listening off and connect the running gadget over USB in desktop Chrome.
 The installer processes four recordings locally. Personal still avatars work
-without a conversion service. The upstream SDK documentation follows.
+without a conversion service.
+
+Before installing on a 32 MiB 1.75C, check the [battery requirements](https://github.com/paulobrien/muse-gadget/blob/main/docs/battery.md#round-charge-cutoff-in-144).
+The public 1.4.4 round image enables the existing 25 mA cutoff automatically
+on matching chargers. The change may persist after rollback. The square
+build leaves charge termination alone.
+
+The upstream SDK documentation follows.
 
 <p align="center">
   <picture>
