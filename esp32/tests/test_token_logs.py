@@ -36,7 +36,9 @@ class TokenLogsTest(unittest.TestCase):
         # token_fp_text() (length and SHA-256 prefix) or lengths.
         secret = re.compile(r"\b(s_sdk_token|sdk_token|identity_sdk_token\(\)|token|access_token|refresh_token|"
                             r"access|refresh|raw|tok|paired_sdk_hint|hex|key)\b")
-        log = re.compile(r"(ESP_LOG[EWIDV]|printf)\s*\((.*)\);")
+        # snprintf and vsnprintf build strings in memory, including HTTP headers.
+        # Keep checking printf, fprintf, vprintf and console wrappers like ets_printf.
+        log = re.compile(r"(ESP_LOG[EWIDV]|(?<!sn)printf)\s*\((.*)\);")
         bad = []
         for path in list((ROOT / "main").glob("*.c")) + list((ROOT / "main").glob("*.cpp")) + \
                 list((ROOT / "components").glob("muse*/**/*.c")):

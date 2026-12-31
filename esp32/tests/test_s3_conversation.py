@@ -12,15 +12,41 @@ class S3Conversation(unittest.TestCase):
     def test_face_controls_clear_button_hints(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'controls.c'
+            # Check the final placement, including the runtime adjustment for key hints.
+            ui = (MUSE / 'muse_ui.c').read_text()
+            def block(start, end):
+                pos = ui.index(start)
+                return ui[pos:ui.index(end, pos)]
+            geometry = (block('#define SPEAKER_PX ', '#define SPEAKER_HOLD_MS') +
+                        block('#define RIM_CLEAR ', '/* Leave a gap') +
+                        block('static bool speaker_clear(int x, int y)\n{', 'static void orient_controls(void)\n{'))
+            placement = block('        if (muse_board->round && panel_turn == 1)', '        lv_obj_align(s_speaker, LV_ALIGN_CENTER, x, y);')
             src.write_text(r"""
 #include "muse_face_controls.h"
 #include <assert.h>
+#include <stddef.h>
+#define COMPACT_BADGES 0
+#define CONFIG_MUSE_ENHANCED_UI 1
+typedef struct { int x1, y1, x2, y2; } lv_area_t, lv_obj_t;
+static const int s_w = 466, s_h = 466, s_ring_in = 223;
+static const struct { bool round; } board = {true}, *muse_board = &board;
+static lv_obj_t hint = {233+153-14,233-129-14,233+153+13,233-129+13};
+static lv_obj_t *s_mic_icon = &hint, *s_aux_icon;
+static lv_area_t tile_coords(lv_obj_t *hint) { return *hint; }
+""" + geometry + r"""
 int main(void) {
-    muse_control_pos_t p = muse_speaker_position(368, 448, false, 174, 36, true);
+    muse_control_pos_t p = muse_speaker_position(368, 448, false, 174, 31, true);
+    assert(p.x == -124 && p.y == -182);
+    p = muse_speaker_position(368, 448, false, 174, 36, false);
     assert(p.x == -140 && p.y == -180);
     p = muse_speaker_position(466, 466, true, 223, 36, false);
     assert(p.x == -119 && p.y == -139);
     p = muse_speaker_position(466, 466, true, 223, 36, true);
+    const int r = (SPEAKER_PX + SPEAKER_GROW_PX) / 2, panel_turn = 0;
+    int x = p.x, y = p.y;
+""" + placement + r"""
+    assert(controls_clear(x, y));
+    p = (muse_control_pos_t){x, y};
     assert(p.x < -36 && p.y < 0);
     assert(2 * (-p.x - 36 - 4) >= 6 * 16);  // pairing suffix
     assert(p.x*p.x + p.y*p.y <= (223-36-4)*(223-36-4));
