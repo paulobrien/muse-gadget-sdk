@@ -3957,6 +3957,15 @@ static void mic_ring_sync(void)
     /* Keep the system-layer mic visible throughout capture, including
      * call startup, note recording and transitions between the pages. */
     bool compact = s_call_mic && s_glass && !s_dark && muse_mic_ring_on();
+    static bool over_notes;
+    bool notes = compact && s_notes && lv_tileview_get_tile_active(s_tv) == s_notes;
+    if (over_notes != notes) {
+        over_notes = notes;
+        /* Keep the capture icon beside the heading, clear of its letters
+         * on the shorter square screen and of the waveform on both. */
+        lv_obj_align(s_call_mic, LV_ALIGN_TOP_MID, notes ? 84 : (COMPACT_BADGES ? 56 : 44),
+                     notes ? s_h / 2 - 174 : FACE_ICONS_TOP + 1);
+    }
     if (compact != s_call_mic_on) {
         s_call_mic_on = compact;
         lv_obj_set_flag(s_call_mic, LV_OBJ_FLAG_HIDDEN, !compact);
