@@ -38,6 +38,21 @@ const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
 }
 void muse_avatar_start(void) {}
 muse_avatar_source_t muse_avatar_source(void) { return selected; }
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+static bool updates_enabled = true;
+muse_avatar_source_t muse_avatar_mode(void) { return selected; }
+const char *muse_avatar_auto_updates(void) { return updates_enabled ? "On" : "Off"; }
+void muse_avatar_toggle_updates(void) { updates_enabled = !updates_enabled; }
+#endif
+#if MUSE_POWER_HISTORY
+bool muse_battery_history(bh_curve_t *out, uint32_t *revision, bool *storage_ok)
+{
+    if (out) *out = (bh_curve_t){0};
+    if (revision) *revision = 0;
+    if (storage_ok) *storage_ok = true;
+    return false;
+}
+#endif
 void muse_avatar_select(muse_avatar_source_t source) { selected = source; }
 const muse_avatar_image_t *muse_avatar_acquire(void) {
     if (selected != MUSE_AVATAR_PERSONAL) return NULL;
