@@ -56,6 +56,10 @@ class SpkDsp(unittest.TestCase):
                         str(ROOT / 'tests/muse_spk_dsp_harness.c'), str(MUSE / 'muse_spk_dsp.c'), '-lm',
                         '-o', str(cls.exe)], check=True)
 
+    def test_saved_speech_profiles(self):
+        # Fresh, Original, Clear, Boost, Smooth, Smooth+, unknown.
+        self.assertEqual(subprocess.check_output([str(self.exe), "saved"]), b"4 0 4 4 4 4 4")
+
     def test_reply_presets(self):
         def run(profile, samples):
             data = struct.pack(f"<{len(samples)}h", *samples)

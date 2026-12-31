@@ -252,7 +252,7 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "reply_sound", &b) != ESP_OK || b >= MUSE_REPLY_COUNT) {
         b = MUSE_REPLY_DEFAULT;
     }
-    atomic_store(&s_reply_sound, b);
+    atomic_store(&s_reply_sound, muse_reply_profile(b));
 #endif
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
     if (nvs_get_u8(s_nvs, "rel_charge", &b) == ESP_OK) atomic_store(&s_relative_charge, b == 1);
@@ -399,6 +399,7 @@ unsigned muse_settings_reply_sound(void) { return atomic_load(&s_reply_sound); }
 void muse_settings_set_reply_sound(unsigned profile)
 {
     if (profile >= MUSE_REPLY_COUNT) return;
+    profile = muse_reply_profile(profile);
     atomic_store(&s_reply_sound, profile);
     save_u8("reply_sound", profile);
 }

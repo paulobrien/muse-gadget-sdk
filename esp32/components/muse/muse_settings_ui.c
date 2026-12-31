@@ -2104,14 +2104,18 @@ static void set_val(lv_obj_t *l, const char *fmt, int v)
 
 #if MUSE_REPLY_SOUND
 static lv_obj_t *s_sound_profile;
-static const char *const reply_names[MUSE_REPLY_COUNT] = { "Original", "Clear", "Boost", "Smooth", "Smooth+" };
+static const char *reply_name(unsigned profile)
+{
+    return profile == MUSE_REPLY_ORIGINAL ? "Original" : "Enhanced";
+}
 
 static void on_reply_sound(lv_event_t *e)
 {
     (void)e;
-    unsigned next = (muse_settings_reply_sound() + 1) % MUSE_REPLY_COUNT;
+    unsigned next = muse_settings_reply_sound() == MUSE_REPLY_ORIGINAL
+                    ? MUSE_REPLY_ENHANCED : MUSE_REPLY_ORIGINAL;
     muse_settings_set_reply_sound(next);
-    set_text(s_sound_profile, reply_names[next]);
+    set_text(s_sound_profile, reply_name(next));
 }
 
 static void on_reply_sample(lv_event_t *e)
@@ -2530,7 +2534,7 @@ static void build_sound_page(lv_obj_t *tile)
         s_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
 #if MUSE_REPLY_SOUND
         row(list, NULL, "Speech", &s_sound_profile, on_reply_sound, NULL);
-        set_text(s_sound_profile, reply_names[muse_settings_reply_sound()]);
+        set_text(s_sound_profile, reply_name(muse_settings_reply_sound()));
         button(list, "Play sample", COLOR_ACCENT, on_reply_sample, NULL);
         note(list, "Tap Speech to change how replies sound. Play sample works offline.");
 #endif

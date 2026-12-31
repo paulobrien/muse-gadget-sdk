@@ -82,6 +82,12 @@ static void stats_line(muse_spk_dsp_t *d)
 int main(int argc, char **argv)
 {
     const char *c = argc > 1 ? argv[1] : "";
+    if (!strcmp(c, "saved")) {
+        printf("%u", (unsigned)MUSE_REPLY_DEFAULT);
+        for (unsigned i = 0; i <= MUSE_REPLY_COUNT; ++i)
+            printf(" %u", muse_reply_profile(i));
+        return 0;
+    }
     if (!strcmp(c, "reply") && argc == 3) {
         muse_spk_dsp_t d;
         int16_t pcm[320];

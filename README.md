@@ -16,6 +16,15 @@ limitations under the License.
 
 # Muse Gadgets
 
+**Waveshare community firmware** · [Installer and updates](https://muse-gadget-flasher.pages.dev/) · [Build and setup guide](https://github.com/paulobrien/muse-gadget)
+
+This fork supports the square 1.8 and round 1.75C (32 MB). In version 1.4.4,
+Settings → Sound → Speech switches between Original and Enhanced (the default,
+formerly Smooth+). To [teach a custom wake phrase](https://muse-gadget-flasher.pages.dev/#wake),
+turn listening off and connect the running gadget over USB in desktop Chrome.
+The installer processes four recordings locally. Personal still avatars work
+without a conversion service. The upstream SDK documentation follows.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">

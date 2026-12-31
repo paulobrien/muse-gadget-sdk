@@ -95,7 +95,14 @@ enum {
     MUSE_REPLY_ORIGINAL = 0, MUSE_REPLY_CLEAR = 1, MUSE_REPLY_BOOST = 2,
     MUSE_REPLY_SMOOTH = 3, MUSE_REPLY_SMOOTH_PLUS = 4, MUSE_REPLY_COUNT
 };
-#define MUSE_REPLY_DEFAULT MUSE_REPLY_SMOOTH_PLUS
+#define MUSE_REPLY_ENHANCED MUSE_REPLY_SMOOTH_PLUS
+#define MUSE_REPLY_DEFAULT MUSE_REPLY_ENHANCED
+/* Preserve the bypass and map all processed presets to Enhanced. Keep the
+ * old IDs for rollback and the non-persistent USB calibration previews. */
+static inline unsigned muse_reply_profile(unsigned saved)
+{
+    return saved == MUSE_REPLY_ORIGINAL ? MUSE_REPLY_ORIGINAL : MUSE_REPLY_ENHANCED;
+}
 bool muse_spk_reply_init(muse_spk_dsp_t *d, unsigned profile);
 /* Starts afresh with the same settings: filters, detector, gain and look-ahead emptied (what it held is gone). */
 void muse_spk_dsp_reset(muse_spk_dsp_t *d);
