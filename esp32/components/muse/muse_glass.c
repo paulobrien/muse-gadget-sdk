@@ -105,7 +105,7 @@ static void tint(muse_glass_t *g,uint32_t p,uint32_t q)
 
 bool muse_glass_wave(glass_mode_t mode) {return mode==GLASS_LISTEN || mode==GLASS_NOTE;}
 /* An energy envelope, never audio samples. Keep the narrow Voice Notes
- * meter inside the gap below the progress track. */
+ * meter in the note selector row while recording. */
 static void ribbon(muse_glass_t *g,int phase)
 {
     int power=g->level;

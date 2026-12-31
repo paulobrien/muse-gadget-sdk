@@ -66,13 +66,17 @@ void muse_journal_forget(void)
     muse_journal_leave();
 }
 
-bool muse_journal_request(journal_action_t a)
+static bool request_note(journal_action_t a, int index)
 {
     if (a == J_STOP) { muse_journal_leave(); return true; }
     if (muse_journal_pending() || muse_passcode_locked() || muse_voice_in_call() ||
         muse_state_mode(NULL) != MUSE_MODE_IDLE || muse_state_asleep()) return false;
     journal_view_t v;
     muse_journal_view(&v);
+    if (index >= 0) {
+        if (!v.ready || (unsigned)index >= v.count) return false;
+        v.slot = v.choices[index].slot;
+    }
     v.action = a;
     v.position = 0;
     v.message = "Checking storage";
@@ -81,6 +85,18 @@ bool muse_journal_request(journal_action_t a)
     atomic_store(&job, a);
     muse_state_nudge();
     return true;
+}
+
+bool muse_journal_request(journal_action_t a)
+{
+    return request_note(a, -1);
+}
+
+bool muse_journal_select(unsigned index)
+{
+    /* Only inspect the chosen note. Playback, deletion and sending require
+     * separate taps after the voice task validates the selected slot. */
+    return index < J_SLOTS && request_note(J_CHECK, (int)index);
 }
 
 static bool active(void)
@@ -296,6 +312,7 @@ static const char *inspect_note(work_t *w, journal_view_t *v, unsigned action)
     const char *err = journal_store(j, STORE_CHECK, action);
     v->slot = j->slot;
     v->count = j->count;
+    memcpy(v->choices, j->choices, sizeof(v->choices));
     v->ordinal = j->ordinal;
     v->capacity = j->capacity;
 #ifdef ESP_PLATFORM

@@ -29,7 +29,7 @@
 
 void muse_settings_ui_build(lv_obj_t *tile);
 #if CONFIG_MUSE_LONG_NOTES
-void muse_notes_tile_build(lv_obj_t *tile);
+lv_obj_t *muse_notes_tile_build(lv_obj_t *tile);
 void muse_notes_tile_visible(bool visible);
 void muse_notes_tile_tick(void);
 #endif

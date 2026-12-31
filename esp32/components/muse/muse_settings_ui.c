@@ -75,7 +75,6 @@
 #if CONFIG_MUSE_LONG_NOTES
 #include "muse_journal.h"
 #include "muse_journal_store.h"
-static lv_obj_t *s_journal;
 static bool s_notes_visible;
 #endif
 #include "muse_wakeword_glue.h"
@@ -980,9 +979,6 @@ static void forget_controls(lv_obj_t *p);
 
 static void drop(lv_obj_t *p)
 {
-#if CONFIG_MUSE_LONG_NOTES
-    if (s_journal == p) s_journal = NULL;
-#endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
@@ -1014,9 +1010,6 @@ static void vib_leave(void);
  * under Vibration), freed on the way back to Settings. */
 static void drop_all_but(lv_obj_t *keep)
 {
-#if CONFIG_MUSE_LONG_NOTES
-    if (s_journal && s_journal != keep) drop(s_journal);
-#endif
     lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
@@ -1043,9 +1036,6 @@ static void show(lv_obj_t *p)
     if (prev == p) {
         return;
     }
-#if CONFIG_MUSE_LONG_NOTES
-    if (prev && prev == s_journal && !s_notes_visible) muse_journal_leave();
-#endif
 #if MUSE_PHONE_PORTAL
     if (prev && prev == s_portal) muse_portal_cancel();
 #endif
@@ -2249,129 +2239,142 @@ static void on_greeting(lv_event_t *e) {
 
 #if CONFIG_MUSE_LONG_NOTES
 typedef struct {
-    lv_obj_t *status, *main, *label, *play, *delete_btn, *delete_text;
-    lv_obj_t *timer, *hint, *fill, *more, *next;
+    lv_obj_t *status, *main, *label, *send, *send_text, *delete_btn, *delete_text;
+    lv_obj_t *timer, *hint, *fill, *more, *choose, *choice_text, *track;
+    lv_obj_t *caption, *back, *items[J_SLOTS], *titles[J_SLOTS];
     journal_action_t confirm;
     uint32_t until, poke, blocked_until;
-    bool blocked;
+    bool blocked, picking;
 } notes_ui_t;
-static notes_ui_t s_menu_notes, s_quick;
+static notes_ui_t s_quick;
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_18
 static bool s_check_on_arrival;
 #endif
+
+static void show_picker(notes_ui_t *ui, const journal_view_t *v, bool open)
+{
+    ui->picking = open;
+    ui->confirm = 0;
+    ui->blocked = false;
+    lv_obj_t *details[] = {ui->timer, ui->track, ui->status, ui->hint};
+    for (unsigned i=0; i<sizeof(details)/sizeof(details[0]); ++i)
+        lv_obj_set_flag(details[i], LV_OBJ_FLAG_HIDDEN, open);
+    lv_obj_set_flag(ui->back, LV_OBJ_FLAG_HIDDEN, !open);
+    for (unsigned i=0; i<J_SLOTS; ++i) {
+        bool visible = open && i < v->count;
+        lv_obj_set_flag(ui->items[i], LV_OBJ_FLAG_HIDDEN, !visible);
+        if (!visible) continue;
+        char text[36];
+        unsigned seconds = v->choices[i].seconds;
+        if (seconds) snprintf(text, sizeof(text), "%s%u   %02u:%02u",
+                              i+1 == v->ordinal ? "> " : "", i+1, seconds/60, seconds%60);
+        else snprintf(text, sizeof(text), "%u   Recover", i+1);
+        set_text(ui->titles[i], text);
+    }
+}
 
 static void tick_journal(notes_ui_t *ui)
 {
     journal_view_t v;
     muse_journal_view(&v);
-    char status[160];
+    if (ui->picking && (!v.ready || v.action || v.count < 2)) show_picker(ui, &v, false);
     if (ui->confirm && (int32_t)(lv_tick_get() - ui->until) >= 0) ui->confirm = 0;
-    const char *msg = v.message ? v.message : "Checking storage";
     if (ui->blocked && (int32_t)(lv_tick_get() - ui->blocked_until) >= 0) ui->blocked = false;
-    if (ui->blocked && !v.action) msg = "Busy. Try again";
-    const char *main = "Record";
+    const char *msg = v.message ? v.message : "Checking storage";
     bool saved = v.frames || v.recovered;
-    bool browse = !v.action && v.ready && saved;
-    if (ui->next) lv_obj_set_flag(ui->next, LV_OBJ_FLAG_HIDDEN, !browse || v.count < 2);
-    if (ui->more) lv_obj_set_flag(ui->more, LV_OBJ_FLAG_HIDDEN, !browse || !v.capacity);
-    unsigned capacity = v.capacity / J_HZ;
+    bool browse = !ui->picking && !v.action && v.ready && saved;
     bool can_send = v.frames && v.sent < v.parts;
-    unsigned secs = (v.action ? v.position : v.frames) / J_HZ;
+    unsigned capacity = v.capacity / J_HZ;
+    unsigned secs = v.action ? v.position / J_HZ : (v.frames + J_HZ - 1) / J_HZ;
+    const char *main = "Record";
+    const char *send = v.uncertain ? "Retry" : v.sent ? "Resume" : "Send";
+    char duration[24], hint[60], selection[48];
     if (v.action) {
-        main = "Stop";
+        main = v.action == J_RECORD ? "Stop and save" : "Stop";
         if (lv_tick_elaps(ui->poke) >= 1000) {
             ui->poke = lv_tick_get();
             lv_display_trigger_activity(NULL);
             muse_state_poke();
         }
     } else if (!v.ready) main = "Check again";
-    else if (saved) main = v.uncertain ? (v.parts == 1 ? "Retry send" : "Retry part") : v.sent ? "Resume send" : "Send to Muse";
+    else if (v.frames) main = "Play note";
     if (ui->confirm == J_SEND) {
-        main = v.uncertain ? "Retry anyway" : "Confirm send";
+        send = v.uncertain ? "Retry?" : "Send?";
         msg = v.uncertain ? "May duplicate. Check Muse first." : "Send this note to Muse?";
     }
     if (ui->confirm == J_DELETE) msg = "Delete the local copy?";
-    int n = snprintf(status, sizeof(status), "%s\n%02u:%02u", msg, secs/60, secs%60);
-    if (n > 0 && n < (int)sizeof(status)) {
-        if (v.count && !v.action)
-            snprintf(status+n, sizeof(status)-n, "   Note %u of %u   %u/%u sent", v.ordinal, v.count, v.sent, v.parts);
-        else if (v.parts)
-            snprintf(status+n, sizeof(status)-n, "   %u/%u sent", v.sent, v.parts);
-        else
-            snprintf(status+n, sizeof(status)-n, " / %02u:%02u", capacity/60, capacity%60);
-    }
-    if (ui->timer) {
-        char duration[24], hint[48];
-        snprintf(duration, sizeof(duration), "%02u:%02u", secs/60, secs%60);
-        if (v.count && !v.action && v.ready)
-            snprintf(hint, sizeof(hint), "Note %u of %u   %02u:%02u free", v.ordinal, v.count, capacity/60, capacity%60);
-        else if (v.parts == 1) snprintf(hint, sizeof(hint), "%s",
-            v.sent ? "Sent to Muse" : v.uncertain ? "Check Muse before retry" : "One voice note");
-        else if (v.parts) snprintf(hint, sizeof(hint), "%u of %u parts sent", v.sent, v.parts);
-        else snprintf(hint, sizeof(hint), "Up to %02u:%02u on device", capacity/60, capacity%60);
-        set_text(ui->timer, duration);
-        set_text(ui->hint, hint);
-        set_text(ui->status, msg);
-        /* A resting bar shows space used. A running one tracks playback
-         * or delivery relative to the length of the saved note. */
-        bool running = v.action == J_PLAY || v.action == J_SEND;
-        unsigned total = v.frames && running ? v.frames :
-                         v.action == J_RECORD && v.capacity ? v.capacity : J_MAX;
-        unsigned done = v.action ? v.position : v.frames;
-        if (done > total) done = total;
-        lv_obj_set_width(ui->fill, done ? 1 + (done * 251U / total) : 0);
-        muse_theme_set_style_bg_color(ui->fill, lv_color_hex(v.action == J_RECORD ? COLOR_DANGER : COLOR_ACCENT), 0);
-    } else set_text(ui->status, status);
+    if (ui->blocked && !v.action) msg = "Busy. Try again";
+    snprintf(duration, sizeof(duration), "%02u:%02u", secs/60, secs%60);
+    snprintf(selection, sizeof(selection), "Choose note   %u / %u", v.ordinal, v.count);
+    if (v.action == J_PLAY) snprintf(hint, sizeof(hint), "Swipe up or down for volume");
+    else if (v.action == J_RECORD) snprintf(hint, sizeof(hint), "On device only");
+    else if (v.action == J_SEND && v.parts > 1) snprintf(hint, sizeof(hint), "%u of %u parts sent", v.sent, v.parts);
+    else if (v.count == J_SLOTS) snprintf(hint, sizeof(hint), "All 8 slots used");
+    else if (v.ready) snprintf(hint, sizeof(hint), "%02u:%02u free on device", capacity/60, capacity%60);
+    else hint[0] = 0;
+    bool choose = browse && v.count > 1;
+    char caption[48];
+    if (v.action == J_PLAY || v.action == J_SEND)
+        snprintf(caption, sizeof(caption), "Note %u   /   %02u:%02u", v.ordinal,
+                 (v.frames/J_HZ)/60, (v.frames/J_HZ)%60);
+    else snprintf(caption, sizeof(caption), "%s", browse ? "Note 1 of 1" : "Offline recorder");
+    set_text(ui->caption, caption);
+    lv_obj_set_flag(ui->caption, LV_OBJ_FLAG_HIDDEN, ui->picking || choose || v.action == J_RECORD);
+    set_text(ui->timer, duration);
+    set_text(ui->hint, hint);
+    set_text(ui->status, msg);
+    set_text(ui->choice_text, selection);
     set_text(ui->label, main);
-    set_text(ui->delete_text, ui->confirm == J_DELETE ? "Delete now?" : "Delete");
-    lv_obj_set_flag(ui->main, LV_OBJ_FLAG_HIDDEN, v.action == J_DELETE || v.action == J_CHECK ||
-                    (!v.action && v.ready && saved && !can_send));
-    lv_obj_set_flag(ui->play, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !v.frames);
-    lv_obj_set_flag(ui->delete_btn, LV_OBJ_FLAG_HIDDEN, v.action || !v.ready || !saved);
+    set_text(ui->send_text, send);
+    set_text(ui->delete_text, ui->confirm == J_DELETE ? "Delete?" : "Delete");
+    bool running = v.action == J_PLAY || v.action == J_SEND;
+    unsigned total = v.frames && running ? v.frames :
+                     v.action == J_RECORD && v.capacity ? v.capacity : J_MAX;
+    unsigned done = v.action ? v.position : v.frames;
+    if (done > total) done = total;
+    lv_obj_set_width(ui->fill, done ? 1 + (done * 251U / total) : 0);
+    lv_obj_set_flag(ui->choose, LV_OBJ_FLAG_HIDDEN, !choose);
+    lv_obj_set_flag(ui->main, LV_OBJ_FLAG_HIDDEN, ui->picking || v.action == J_DELETE ||
+                    v.action == J_CHECK || (browse && !v.frames));
+    lv_obj_set_flag(ui->more, LV_OBJ_FLAG_HIDDEN, !browse || !v.capacity);
+    lv_obj_set_flag(ui->send, LV_OBJ_FLAG_HIDDEN, !browse || !can_send);
+    lv_obj_set_flag(ui->delete_btn, LV_OBJ_FLAG_HIDDEN, !browse);
 }
 
 static void on_journal(lv_event_t *e)
 {
+    if (!s_notes_visible) return;
     journal_view_t v;
     muse_journal_view(&v);
     lv_obj_t *target = lv_event_get_current_target(e);
-    notes_ui_t *ui = target == s_quick.main || target == s_quick.delete_btn || target == s_quick.play ||
-                         target == s_quick.next || target == s_quick.more
-                         ? &s_quick : &s_menu_notes;
-    if (ui == &s_quick && !s_notes_visible) return;
-    journal_action_t a = v.action ? J_STOP : target == ui->delete_btn ? J_DELETE :
-                         target == ui->more ? J_RECORD : target == ui->next ? J_NEXT :
-                         target == ui->play ? J_PLAY : !v.ready ? J_CHECK :
-                         v.frames ? J_SEND : J_RECORD;
-    if ((a == J_SEND || a == J_DELETE) &&
-        (ui->confirm != a || (int32_t)(lv_tick_get() - ui->until) >= 0)) {
-        ui->confirm = a;
-        ui->until = lv_tick_get() + 6000;
+    notes_ui_t *ui = &s_quick;
+    ui->blocked = false;
+    if (ui->picking) {
+        show_picker(ui, &v, false);
+        for (unsigned i=0; i<v.count && i<J_SLOTS; ++i) {
+            if (target == ui->items[i] && i+1 != v.ordinal && !muse_journal_select(i)) ui->blocked = true;
+        }
+    } else if (target == ui->choose && v.ready && !v.action && v.count > 1) {
+        show_picker(ui, &v, true);
     } else {
-        ui->confirm = 0;
-        if (!muse_journal_request(a)) {
-            ui->blocked_until = lv_tick_get() + 2200;
-            ui->blocked = true;
+        journal_action_t a;
+        if (target == ui->main) a = v.action ? J_STOP : !v.ready ? J_CHECK : v.frames ? J_PLAY : J_RECORD;
+        else if (v.action || !v.ready) return;
+        else if (target == ui->delete_btn) a = J_DELETE;
+        else if (target == ui->more && v.capacity) a = J_RECORD;
+        else if (target == ui->send && v.frames && v.sent < v.parts) a = J_SEND;
+        else return;
+        if ((a == J_SEND || a == J_DELETE) &&
+            (ui->confirm != a || (int32_t)(lv_tick_get() - ui->until) >= 0)) {
+            ui->confirm = a;
+            ui->until = lv_tick_get() + 6000;
+        } else {
+            ui->confirm = 0;
+            ui->blocked = !muse_journal_request(a);
         }
     }
+    if (ui->blocked) ui->blocked_until = lv_tick_get() + 2200;
     tick_journal(ui);
-}
-
-static void build_journal(lv_obj_t *tile)
-{
-    lv_obj_t *list;
-    notes_ui_t *ui = &s_menu_notes;
-    s_journal = page(tile, "Voice Notes", true, &list);
-    ui->status = note(list, "Checking storage");
-    ui->main = button(list, "Record", COLOR_ACCENT, on_journal, &ui->label);
-    ui->play = button(list, "Play", COLOR_OK, on_journal, NULL);
-    ui->delete_btn = button(list, "Delete", COLOR_WARN, on_journal, &ui->delete_text);
-    ui->more = button(list, "Record new", COLOR_ACCENT, on_journal, NULL);
-    ui->next = button(list, "Next note", COLOR_TEXT, on_journal, NULL);
-    note(list, "Stop saves locally. Up to eight notes share the free time. Send posts only the selected note to the Voice Notes chat. Delete frees space.");
-    ui->confirm = 0;
-    ui->blocked = false;
-    muse_journal_request(J_CHECK);
 }
 
 /* All controls stay within the central chords of the round 466 px face
@@ -2403,7 +2406,7 @@ static lv_obj_t *notes_box(lv_obj_t *parent, int w, int h, int x, int y, uint32_
 static lv_obj_t *notes_key(lv_obj_t *tile, int w, int x, int y, const char *text,
                            uint32_t color, lv_obj_t **out)
 {
-    bool primary = x == 0;
+    bool primary = w == 280;
     lv_obj_t *b = notes_box(tile, w, primary ? 60 : 54, x, y, primary ? 0x51329a : COLOR_CARD);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
     muse_theme_set_style_bg_color(b, lv_color_hex(COLOR_CARD_PRESSED), LV_STATE_PRESSED);
@@ -2414,31 +2417,44 @@ static lv_obj_t *notes_key(lv_obj_t *tile, int w, int x, int y, const char *text
     return b;
 }
 
-void muse_notes_tile_build(lv_obj_t *tile)
+lv_obj_t *muse_notes_tile_build(lv_obj_t *tile)
 {
     lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(tile, LV_SCROLLBAR_MODE_OFF);
     muse_theme_set_style_bg_color(tile, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     notes_text(tile, "Voice Notes", &lv_font_montserrat_20, COLOR_ACCENT, -166, 224);
-    s_quick.timer = notes_text(tile, "00:00", &lv_font_montserrat_28, COLOR_TEXT, -117, 116);
-    s_quick.more = notes_key(tile, 84, -111, -117, "+ New", COLOR_ACCENT, NULL);
-    s_quick.next = notes_key(tile, 84, 111, -117, "Next", COLOR_TEXT, NULL);
-    lv_obj_t *track = notes_box(tile, 252, 6, 0, -84, COLOR_CARD_PRESSED);
-    s_quick.fill = notes_box(track, 0, 6, 0, 0, COLOR_ACCENT);
-    lv_obj_align(s_quick.fill, LV_ALIGN_LEFT_MID, 0, 0);
-    s_quick.status = notes_text(tile, "Checking storage", &lv_font_montserrat_16, COLOR_TEXT, -45, 308);
-    s_quick.main = notes_key(tile, 288, 0, 22, "Record", COLOR_TEXT, &s_quick.label);
-    s_quick.play = notes_key(tile, 138, -75, 93, "Play", COLOR_OK, NULL);
-    s_quick.delete_btn = notes_key(tile, 138, 75, 93, "Delete", COLOR_WARN, &s_quick.delete_text);
-    s_quick.hint = notes_text(tile, "", &lv_font_montserrat_16, COLOR_DIM, 150, 264);
+    notes_ui_t *ui = &s_quick;
+    ui->caption = notes_text(tile, "", &lv_font_montserrat_20, COLOR_DIM, -116, 260);
+    ui->choose = notes_key(tile, 236, 0, -116, "Choose note", COLOR_ACCENT, &ui->choice_text);
+    ui->timer = notes_text(tile, "00:00", &lv_font_montserrat_28, COLOR_TEXT, -65, 154);
+    ui->track = notes_box(tile, 252, 6, 0, -40, COLOR_CARD_PRESSED);
+    ui->fill = notes_box(ui->track, 0, 6, 0, 0, COLOR_ACCENT);
+    lv_obj_align(ui->fill, LV_ALIGN_LEFT_MID, 0, 0);
+    ui->status = notes_text(tile, "Checking storage", &lv_font_montserrat_16, COLOR_TEXT, -12, 312);
+    ui->main = notes_key(tile, 280, 0, 42, "Record", COLOR_TEXT, &ui->label);
+    ui->more = notes_key(tile, 94, -106, 108, "+ New", COLOR_ACCENT, NULL);
+    ui->send = notes_key(tile, 102, 0, 108, "Send", COLOR_TEXT, &ui->send_text);
+    ui->delete_btn = notes_key(tile, 94, 106, 108, "Delete", COLOR_WARN, &ui->delete_text);
+    ui->hint = notes_text(tile, "", &lv_font_montserrat_16, COLOR_DIM, 156, 274);
+    ui->back = notes_key(tile, 184, 0, 138, "Back", COLOR_TEXT, NULL);
+    for (unsigned i=0; i<J_SLOTS; ++i)
+        ui->items[i] = notes_key(tile, 144, i%2 ? 77 : -77, -106 + 60*(int)(i/2),
+                                 "", COLOR_TEXT, &ui->titles[i]);
+    journal_view_t v = {0};
+    show_picker(ui, &v, false);
     tick_journal(&s_quick);
+    return ui->main;
 }
 
 void muse_notes_tile_visible(bool visible)
 {
     if (!s_quick.timer || visible == s_notes_visible) return;
     s_notes_visible = visible;
+    if (s_quick.picking) {
+        journal_view_t empty = {0};
+        show_picker(&s_quick, &empty, false);
+    }
     s_quick.confirm = 0;
     s_quick.blocked = false;
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_18
@@ -4337,9 +4353,6 @@ static const page_t WIFI = { &s_wifi, build_wifi_page, NULL };
 static const page_t HATCH = { &s_hatch, build_hatch_page, NULL };
 static const page_t BLE = { &s_ble, build_ble_page, NULL };
 static const page_t SOUND = { &s_sound, build_sound_page, NULL };
-#if CONFIG_MUSE_LONG_NOTES
-static const page_t JOURNAL = { &s_journal, build_journal, NULL };
-#endif
 static const page_t SLEEP = { &s_sleep, build_sleep_page, NULL };
 static const page_t FACE = { &s_facep, build_face_page, NULL };
 static const page_t BATTERY = { &s_battery, build_battery_page, NULL };
@@ -4406,9 +4419,6 @@ static void build_home(lv_obj_t *tile)
     }
 #endif
     s_home_sound = NULL;
-#if CONFIG_MUSE_LONG_NOTES
-    icon_row(list, MUSE_ICON_MIC, "Voice Notes", NULL, on_nav, (void *)&JOURNAL);
-#endif
     if (!screen_only()) {
         icon_row(list, MUSE_ICON_VOLUME_UP, "Sound", &s_home_sound, on_nav, (void *)&SOUND);
     }
@@ -4689,12 +4699,6 @@ void muse_settings_ui_tick(bool visible)
         muse_voice_set_monitor(visible && s_current == s_sound && !muse_board->epaper && !screen_only());
     }
     if (!visible) {
-#if CONFIG_MUSE_LONG_NOTES
-        if (!s_notes_visible && s_current && s_current == s_journal) {
-            s_menu_notes.confirm = 0;
-            muse_journal_leave();
-        }
-#endif
 #if MUSE_PHONE_PORTAL
         if (s_current && s_current == s_portal) muse_portal_cancel();
 #endif
@@ -4724,10 +4728,6 @@ void muse_settings_ui_tick(bool visible)
         tick_ble();
     } else if (s_current == s_sound) {
         tick_sound();
-#if CONFIG_MUSE_LONG_NOTES
-    } else if (s_current == s_journal) {
-        tick_journal(&s_menu_notes);
-#endif
     } else if (s_current == s_sleep) {
         tick_sleep();
     } else if (s_current == s_facep) {
@@ -4766,9 +4766,6 @@ void muse_settings_ui_open(const char *name)
         const char *name;
         const page_t *page;
     } pages[] = {
-#if CONFIG_MUSE_LONG_NOTES
-        { "notes", &JOURNAL },
-#endif
         { "sound", &SOUND }, { "display", &SLEEP }, { "talk", &TALK }, { "battery", &BATTERY },
         { "bluetooth", &BLE }, { "wifi", &WIFI }, { "muse", &HATCH }, { "about", &ABOUT }, { "developer", &DEV },
         { "passcode", &PASS }, { "watchface", &FACE },
@@ -4938,9 +4935,6 @@ const char *muse_settings_ui_page_name(void)
         const char *name;
     } names[] = {
         { s_home, "home" }, { s_wifi, "wifi" }, { s_hatch, "muse" }, { s_ble, "bluetooth" },
-#if CONFIG_MUSE_LONG_NOTES
-        { s_journal, "notes" },
-#endif
         { s_sound, "sound" }, { s_sleep, "sleep" }, { s_battery, "battery" }, { s_power, "power" },
         { s_text, "text" }, { s_talk, "talk" }, { s_aboutp, "about" }, { s_dev, "developer" },
         { s_tests, "tests" }, { s_vib, "vibration" }, { s_passp, "passcode" }, { s_pass_lockp, "passcode_lock" },

@@ -119,6 +119,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_voice_call.h"
 #endif
 #include "muse_volume_swipe.h"
+#if CONFIG_MUSE_LONG_NOTES
+#include "muse_journal.h"
+#endif
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
 #endif
@@ -182,7 +185,6 @@ static const char *TAG = "muse_ui";
 #include "muse_glass_panel.h"
 static bool s_panel_edge;
 #include "muse_theme.h"
-#include "muse_journal.h"
 static muse_glass_t *s_glass;
 static bool s_glass_visible;
 static int s_glass_meter_y;
@@ -507,7 +509,9 @@ static void on_flush_start(lv_event_t *e)
 {
     bool ring = muse_mic_ring_on();
 #if MUSE_GLASS
-    if (s_call_mic_on) ring = false;
+    /* Use the same indicator choice throughout a frame. The mic can turn
+     * on between the UI tick and the flush of a single band. */
+    if (s_call_mic && s_glass && !s_dark) ring = false;
 #endif
     bool dot = muse_turn_dot_shown() != MUSE_TURN_DOT_OFF;   /* the turn dot: the same way, after the ring */
     bool glass = false;
@@ -2521,15 +2525,23 @@ static void apply_text_size(void)
 }
 #endif
 
-/* Only the face background and avatar register this callback. Buttons, reply
- * paging, Settings, images and the wake cover keep their own touch handling. */
+/* Allow the face and a settled note playback page. Reply paging, Settings,
+ * images and the wake cover keep their own touch handling. */
 static bool volume_swipe_allowed(void)
 {
-    if (!muse_board->audio_init || !s_face_active || !s_swipe_enabled ||
+    lv_obj_t *page = s_face_active ? s_face : NULL;
+#if CONFIG_MUSE_LONG_NOTES
+    if (!page && s_notes && lv_tileview_get_tile_active(s_tv) == s_notes) {
+        journal_view_t note;
+        muse_journal_view(&note);
+        if (note.action == J_PLAY && !lv_obj_is_scrolling(s_tv)) page = s_notes;
+    }
+#endif
+    if (!muse_board->audio_init || !page || !s_swipe_enabled ||
         s_touch_talk_down || muse_state_asleep() || muse_menu_is_open() ||
         s_image_dsc.data || !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) ||
         !lv_obj_has_flag(s_cover, LV_OBJ_FLAG_HIDDEN) ||
-        (s_tv && lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(s_face))) return false;
+        (s_tv && lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(page))) return false;
 #if CONFIG_MUSE_SMALL_FULL_REPLY
     if (s_full_reply) return false;
 #endif
@@ -2615,6 +2627,15 @@ static void volume_hint_sync(void)
     lv_anim_set_completed_cb(&fade, volume_hint_faded);
     lv_anim_start(&fade);
 }
+
+#if CONFIG_MUSE_LONG_NOTES
+static void skip_volume_click(lv_event_t *e)
+{
+    /* LVGL delivers CLICKED after RELEASED. A claimed drag must never
+     * press Stop, even if playback finishes while the finger is down. */
+    if (s_volume_swipe.claimed) lv_event_stop_processing(e);
+}
+#endif
 
 static void on_volume_swipe(lv_event_t *e)
 {
@@ -3933,11 +3954,9 @@ static void mic_ring_sync(void)
     if (!s_mic_ring_ready) return;
     bool changed = g != gen;
 #if MUSE_GLASS
-    /* Only a glowing, visible call face can substitute the mic glyph.
-     * Recheck on page changes even when the microphone stays open. */
-    bool compact = s_call_mic && s_glass && muse_mic_ring_on() && muse_voice_in_call() &&
-                   s_avatar_up && s_face_active && !s_dark &&
-                   s_glass->mode >= GLASS_HOME && s_glass->mode <= GLASS_REPLY;
+    /* Keep the system-layer mic visible throughout capture, including
+     * call startup, note recording and transitions between the pages. */
+    bool compact = s_call_mic && s_glass && !s_dark && muse_mic_ring_on();
     if (compact != s_call_mic_on) {
         s_call_mic_on = compact;
         lv_obj_set_flag(s_call_mic, LV_OBJ_FLAG_HIDDEN, !compact);
@@ -5520,7 +5539,7 @@ static void glass_tick(bool timed)
             muse_journal_view(&v);
             if (v.action == J_RECORD && muse_mic_ring_on()) {
                 mode = GLASS_NOTE;
-                wave_y = s_h / 2 - 67;
+                wave_y = s_h / 2 - 116;
                 level = muse_journal_level();
             } else if (saves && !v.action && v.frames && now - saved_ms < 1400) {
                 mode = GLASS_SAVED;
@@ -5896,7 +5915,11 @@ esp_err_t muse_ui_start(void)
     if (s_settings) {
         muse_settings_ui_build(s_settings);
 #if CONFIG_MUSE_LONG_NOTES
-        muse_notes_tile_build(s_notes);
+        lv_obj_t *transport = muse_notes_tile_build(s_notes);
+        lv_obj_add_flag(s_notes, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(s_notes, on_volume_swipe, LV_EVENT_ALL, NULL);
+        lv_obj_add_event_cb(transport, on_volume_swipe, LV_EVENT_ALL, NULL);
+        lv_obj_add_event_cb(transport, skip_volume_click, LV_EVENT_CLICKED | LV_EVENT_PREPROCESS, NULL);
 #endif
     } else {
         muse_menu_build(lv_screen_active(), s_w, s_h);

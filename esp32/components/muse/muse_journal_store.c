@@ -133,13 +133,17 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
             m->magic != MAGIC || m->frames > J_MAX) return IO_ERROR;
         for (unsigned t=0; t<k; ++t)
             if (s->slots[t].magic && s->slots[t].name == m->name) return IO_ERROR;
-        ++j->count;
+        j->choices[j->count++] = (journal_choice_t){
+            .slot = k, .seconds = (m->frames + J_HZ - 1) / J_HZ
+        };
     }
     unsigned slot = j->slot % J_SLOTS;
     if (action == J_RECORD) {
         if (vacant == J_SLOTS) return "Eight notes saved";
         slot = vacant;
     } else if (j->count) {
+        if (!s->slots[slot].magic && (action == J_PLAY || action == J_DELETE || action == J_SEND))
+            return "Choose a note again";
         if (action == J_NEXT) slot = (slot+1) % J_SLOTS;
         while (!s->slots[slot].magic) slot = (slot+1) % J_SLOTS;
     } else slot = 0;
