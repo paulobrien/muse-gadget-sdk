@@ -2310,7 +2310,7 @@ static void call_input(call_ui_t *c)
         }
         if (ev.epoch != c->input_epoch) continue;
         if (c->hung_up) continue;
-#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST && !CONFIG_MUSE_SQUARE_BT_VOICE
         /* One hold per direct call. The next press ends it, so the next
          * question gets a fresh route decision even after Wi-Fi drops. */
         if (c->ptt && ev.type == MUSE_PTT_DOWN) {
@@ -2467,7 +2467,9 @@ static void run_call(bool ptt, size_t waking_chunks)
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
-#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+                muse_state_set_caption(ptt ? "Hold Talk again. Tap face to end." : "In a call, press to hang up");
+#elif CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
                 muse_state_set_caption(ptt ? "Release to send. Press again to end." : "In a call, press to hang up");
 #elif CONFIG_MUSE_S3_CONVERSATION
                 muse_state_set_caption(ptt ? "Hold BOOT to talk. Tap avatar to end." : "In a call, press to hang up");
@@ -2708,7 +2710,9 @@ static void run_call(bool ptt, size_t waking_chunks)
             c.release_until || c.awaiting || status.sending ? MUSE_VOICE_VIEW_THINKING :
             status.working ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_READY;
         if (ptt && view == MUSE_VOICE_VIEW_READY && muse_voice_call_view() != view) {
-#if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+            muse_state_set_caption("Hold Talk again. Tap face to end.");
+#elif CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
             muse_state_set_caption("Press talk to end");
 #elif CONFIG_MUSE_S3_CONVERSATION
             muse_state_set_caption("Hold BOOT to talk. Tap avatar to end.");
@@ -2815,14 +2819,17 @@ typedef enum {
     FACE_ERROR,
 } face_t;
 
-static volatile int s_face_pending = -1;   /* the client's latest mg_assistant_state_t, -1 none */
 #if CONFIG_MUSE_SQUARE_BT_VOICE
+static atomic_int s_face_pending = -1;
 static _Atomic(face_t) s_face;
+static atomic_bool s_face_playing, s_phone_held;
+static atomic_uint s_reply_id, s_stop_reply;
 #else
+static volatile int s_face_pending = -1;
 static face_t s_face;
+static bool s_face_playing;
 #endif
 static int64_t s_face_until;
-static bool s_face_playing;
 
 void muse_voice_assistant_state(uint8_t state)
 {
@@ -2873,6 +2880,18 @@ static void face_show(face_t face)
 static void face_update(void)
 {
 #if CONFIG_MUSE_SQUARE_BT_VOICE
+    /* Only the voice task changes speaker ownership. A delayed tap must
+     * never flush a second turn or interrupt a phone Live call. */
+    unsigned stop = atomic_exchange(&s_stop_reply, 0);
+    if (stop && stop == atomic_load(&s_reply_id) && muse_voice_phone_reply() && mg_voice_audible()) {
+        mg_voice_claim(true);
+        mg_voice_claim(false);
+        s_face_pending = -1;
+        s_face_playing = false;
+        muse_state_set_level(0);
+        face_show(FACE_NONE);
+        return;
+    }
     if (!muse_settings_bt_voice()) {
         s_face_pending = -1;
         if (s_face != FACE_NONE || s_face_playing) {
@@ -2885,6 +2904,9 @@ static void face_update(void)
 #endif
     bool playing = mg_voice_audible();   /* audio playing, not the stream open (a Live call keeps one open) */
     if (playing != s_face_playing) {
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        if (playing) atomic_fetch_add(&s_reply_id, 1);
+#endif
         s_face_playing = playing;
         if (playing) {
             set_mode(MUSE_MODE_SPEAKING);   /* whatever the last state was */
@@ -2901,9 +2923,14 @@ static void face_update(void)
             }                               /* else the state sent during playback, below */
         }
     }
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    int pending = playing ? -1 : atomic_exchange(&s_face_pending, -1);
+    if (pending >= 0) {
+#else
     int pending = s_face_pending;
     if (pending >= 0 && !playing) {   /* while playing, it waits for the end */
         s_face_pending = -1;
+#endif
         switch (pending) {
         case mg_assistant_state_thinking:
             if (call_on()) {
@@ -2988,6 +3015,39 @@ static bool wifi_turn_ready(void)
 }
 
 #if CONFIG_MUSE_SQUARE_BT_VOICE
+bool muse_voice_animating(void)
+{
+    face_t face = s_face;
+    return muse_voice_in_call() || s_phone_held || s_face_playing ||
+           face == FACE_THINKING || face == FACE_RESPONDING || muse_call_owner_active();
+}
+
+bool muse_voice_phone_held(void)
+{
+    return s_phone_held;
+}
+
+bool muse_voice_phone_reply(void)
+{
+    return s_face_playing && !s_phone_held && !muse_voice_wifi_busy() && !muse_call_active();
+}
+
+void muse_voice_stop_phone_reply(void)
+{
+    unsigned id = atomic_load(&s_reply_id);
+    if (muse_voice_phone_reply()) {
+        atomic_store(&s_stop_reply, id);
+        muse_state_nudge();
+    }
+}
+
+bool muse_voice_phone_call_ready(void)
+{
+    /* A proven session can receive a request. Only the client confirms Live. */
+    return muse_settings_bt_voice() && mg_ble_output_ok() && mg_ble_ptt_ready() &&
+           muse_call_supported() && muse_call_available();
+}
+
 bool muse_voice_phone_busy(void)
 {
     return mg_voice_capturing() || mg_voice_playing() || call_on() || s_face == FACE_THINKING;
@@ -3035,6 +3095,9 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
         go_idle(ble ? "Open Muse app" : "Couldn't record");
         return;
     }
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    s_phone_held = ble && !from_client && !in_call;
+#endif
     size_t n = 0;
     /* Capturing for the client (push-to-talk or its start_mic): the ring,
      * always (a released app's own pre-live start_mic too). */
@@ -3101,6 +3164,7 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
     bool keep = true;
     mg_voice_end(keep);
 #if CONFIG_MUSE_SQUARE_BT_VOICE
+    s_phone_held = false;
     muse_wakeword_set_ptt_turn(false);
 #endif
     /* The bench guard (ptt.minrise): a held turn that never rose went nowhere. */
@@ -3230,6 +3294,9 @@ static void voice_task(void *arg)
     muse_audio_selftest();
     for (;;) {
         bool wake = false;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        bool physical = false;
+#endif
         AT("loop top");
         atomic_store(&s_wifi_turn, false);   /* each Wi-Fi turn below sets it until it's done */
         barge_resume();   /* a press decided without a turn (a tap, no route, a waking tap): the reply resumes */
@@ -3455,6 +3522,9 @@ static void voice_task(void *arg)
             note_press(&ev);
             note_press_synthetic(&ev);
             wake = ev.wake;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+            physical = ev.physical;
+#endif
             synthetic = ev_synthetic(&ev);
         }
         s_barge_owed = true;   /* this press is being decided: its touch-down's pause is ours to end */
@@ -3463,7 +3533,19 @@ static void voice_task(void *arg)
         /* The voice transport, picked at the press: the BLE client, the
          * offline queue, or Muse over Wi-Fi. With none the mic never opens. */
         /* A wake word turn is a voice note to Muse over Wi-Fi, never a client's. */
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        /* Reconnection cannot move a Live call's next hold to Wi-Fi. */
+        bool phone_call = muse_call_active();
+        mg_route_t route;
+        if (phone_call) {
+            route = !synthetic && muse_call_owner_active() && muse_voice_phone_call_ready()
+                    ? MG_ROUTE_BLE : MG_ROUTE_NONE;
+        } else {
+            route = synthetic ? MG_ROUTE_WIFI : mg_voice_route(wifi_turn_ready());
+        }
+#else
         mg_route_t route = synthetic ? MG_ROUTE_WIFI : mg_voice_route(wifi_turn_ready());
+#endif
 #if CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST && CONFIG_MUSE_REALTIME_VOICE
         /* The SDK's ordinary Wi-Fi note reply is caption-paced silence.
          * Only a real Wi-Fi press uses the live push-to-talk voice client. */
@@ -3510,6 +3592,32 @@ static void voice_task(void *arg)
             s_pre_fill = 0;   /* the seed is its pre-roll */
         }
 #if CONFIG_MUSE_S3_CONVERSATION || (CONFIG_MUSE_GADGET_BLE_ROUTE_WIFI_FIRST && CONFIG_MUSE_REALTIME_VOICE)
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        /* Qualify a real key tap by both edges. A rejected/short hold,
+         * screen gesture, queued press or wake must never dial the phone. */
+        if (physical && route == MG_ROUTE_BLE && !gated && !pending_down && muse_voice_ptt_enabled()) {
+            bool idle = !muse_voice_phone_busy() && s_face == FACE_NONE && muse_voice_phone_call_ready();
+            bool tap = false;
+            if (!ptt_hold_gate(&tap)) {
+                muse_input_clear_call_pending(s_press_mark);
+                pre_reset();
+                if (!tap || s_press_input_epoch != muse_input_call_epoch() ||
+                    atomic_load(&s_shutdown) || call_locked()) continue;
+                if (phone_call && muse_call_owner_active()) {
+                    muse_call_end_from("Talk");
+                } else if (idle && !muse_voice_phone_busy() && s_face == FACE_NONE &&
+                           muse_voice_phone_call_ready() && !muse_state_asleep()) {
+                    muse_call_start_from("Talk");
+                } else if (muse_voice_phone_reply()) {
+                    muse_voice_stop_phone_reply();
+                } else if (idle && !muse_call_active()) {
+                    too_short("Hold to talk");
+                }
+                continue;
+            }
+            gated = true;
+        }
+#endif
         // Preserve short BOOT for hands-free. Never send pre-press audio.
         if (ptt && !synthetic && !wake && !pending_down) {
             bool tap=false;
@@ -3530,7 +3638,7 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         realtime_call = ptt && route == MG_ROUTE_WIFI;
 #endif
-        if (!wake && !pending_down && !realtime_call && !toggle && !synthetic) {
+        if (!gated && !pending_down && !realtime_call) {
             bool buzz = true;
             __attribute__((unused)) bool wifi_route = true;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO

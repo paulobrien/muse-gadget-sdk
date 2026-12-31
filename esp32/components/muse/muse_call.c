@@ -84,6 +84,14 @@ static const char *XY_TAG = "muse_touch";
  * (muse_call_lock.h, muse_call_word_*). Written only by compare-and-swap and read in one load, from any task: the BLE
  * worker's client_state and the input and LVGL tasks' starts and ends. */
 static atomic_uint s_call;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+/* Keep the furthest confirmed phase after hang-up for the USB test. */
+static atomic_uint s_last_phase;
+muse_call_phase_t muse_call_last_phase(void)
+{
+    return (muse_call_phase_t)atomic_load(&s_last_phase);
+}
+#endif
 static volatile int64_t s_ended_us;   /* when the last call ended (muse_call_ended_within) */
 static volatile int64_t s_live_us;
 /* No answer (30 s) and the connecting backstop (60 s): muse_call_backstop.h. */
@@ -159,6 +167,10 @@ static void set_phase(muse_call_phase_t phase)
     static muse_call_video_met_t s_vm;
     muse_call_phase_t was = call_phase();
     if (phase != was) {
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        if (was == MUSE_CALL_NONE || (unsigned)phase > atomic_load(&s_last_phase))
+            atomic_store(&s_last_phase, phase);
+#endif
         ESP_LOGI(TAG, "%s -> %s", muse_call_phase_name(was), muse_call_phase_name(phase));
         bool starts = (phase == MUSE_CALL_CONNECTING || phase == MUSE_CALL_LIVE) &&
                       (was == MUSE_CALL_NONE || was == MUSE_CALL_ASKED);

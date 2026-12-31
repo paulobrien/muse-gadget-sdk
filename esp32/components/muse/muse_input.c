@@ -508,11 +508,17 @@ static volatile bool s_nap_now;   /* ">nap": asleep, as if on battery, nap witho
  * muse_wheel.h): its own time, so the hold threshold counts from the press.
  * Input task only; 0: now. */
 static int64_t s_post_at_us;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+static _Thread_local bool s_physical_talk;
+#endif
 
 static void post(muse_ptt_t type, bool wake)
 {
     muse_input_event_t ev = { .type = type, .wake = wake, .epoch = muse_input_call_epoch(),
                               .at_us = s_post_at_us ? s_post_at_us : esp_timer_get_time() };
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    ev.physical = type == MUSE_PTT_DOWN && s_physical_talk;
+#endif
     if (type == MUSE_PTT_DOWN) {
         /* The reply goes quiet at touch-down (its audio kept), so the press's
          * pre-roll doesn't record it: the barge-in echo rule. */
@@ -2155,6 +2161,9 @@ static void input_task(void *arg)
             touch = pad_and_screen_talk(pad, touch);
         }
 #endif
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+        bool physical = (ev & MUSE_BTN_TALK_PRESS) && !(touch & MUSE_BTN_TALK_PRESS);
+#endif
         ev = key_and_screen_talk(ev, touch);
         {
             /* The console's key=: the press now, its release on the next poll. */
@@ -2251,7 +2260,13 @@ static void input_task(void *arg)
 #if !CONFIG_MUSE_UI_FREEINK
             s_post_at_us = s_capacitive_press_at_us;   /* a pad's held press: its contact start, as the wheel's */
 #endif
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+            s_physical_talk = physical;
+#endif
             talk_button(ev);
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+            s_physical_talk = false;
+#endif
             s_post_at_us = 0;
 #endif
         }
@@ -3254,8 +3269,10 @@ static bool console_command(char *line, bool whole)
     if (!strcmp(line, "voice.route")) {
         /* Read the same indicator as the face, without simulating a press. */
         printf("@route {\"transport\":\"%s\",\"voice\":%d,\"phone\":%d,\"ptt\":%d,"
+               "\"live_ready\":%d,\"live_phase\":%d,\"live_peak\":%d,"
                "\"conversation\":%d,\"busy\":%d}\n", muse_voice_transport(),
                muse_settings_bt_voice(), mg_ble_connected(), mg_ble_ptt_ready() && mg_ble_output_ok(),
+               muse_voice_phone_call_ready(), muse_call_phase(NULL), muse_call_last_phase(),
                muse_settings_conversation(), muse_voice_phone_busy() || muse_voice_wifi_busy());
         fflush(stdout);
         return true;

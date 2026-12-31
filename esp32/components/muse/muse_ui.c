@@ -627,7 +627,7 @@ static void turn_dot_sync(void)
         kind = MUSE_TURN_DOT_OFF;   /* Muse's own thinking and speaking show it */
     }
     /* No dot in a realtime voice call: its screens stay as the call has them. */
-    bool in_call = muse_voice_in_call();
+    bool in_call = muse_voice_animating();
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     in_call = in_call || muse_call_active();
 #endif
@@ -1639,6 +1639,10 @@ static lv_point_t s_interrupt_start;
 
 static bool can_interrupt_reply(void)
 {
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (muse_voice_phone_reply())
+        return !muse_state_asleep() && !s_dark && s_face_active && !muse_menu_is_open();
+#endif
     return muse_voice_call_view() == MUSE_VOICE_VIEW_SPEAKING && !muse_voice_ptt_call() &&
            !muse_state_asleep() && !s_dark && s_face_active && !muse_menu_is_open();
 }
@@ -1683,6 +1687,12 @@ static void on_canvas_clicked(lv_event_t *e)
     if (can_interrupt_reply()) {
         if (armed && !s_volume_swipe.claimed && !s_interrupt_sent) {
             s_interrupt_sent = true;
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+            if (muse_voice_phone_reply()) {
+                muse_voice_stop_phone_reply();
+                return;
+            }
+#endif
             muse_voice_call_barge_in();   /* the session task cancels and flushes */
         }
         return;
@@ -4644,7 +4654,16 @@ static void update_status(muse_mode_t mode, float now)
     }
 #endif
 #if CONFIG_MUSE_S3_CONVERSATION
+#if CONFIG_MUSE_SQUARE_BT_VOICE
+    if (muse_voice_phone_held() || (muse_voice_ptt_call() && mode == MUSE_MODE_LISTENING))
+        name = "Release to send";
+    else if (muse_voice_ptt_call() && mode == MUSE_MODE_SPEAKING)
+        name = "Tap to interrupt";
+    else if (muse_voice_ptt_call() && muse_voice_call_view() == MUSE_VOICE_VIEW_READY)
+        name = "Tap face to end";
+#else
     if (muse_voice_ptt_call()) name = mode == MUSE_MODE_LISTENING ? "Release to send" : "Tap face to end";
+#endif
 #endif
     if (mode == MUSE_MODE_THINKING && muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING) {
         name = "Working";   /* sentence case, as MODE_NAMES */
@@ -4768,7 +4787,7 @@ static void update_status(muse_mode_t mode, float now)
     }
 #if MUSE_GLASS
     /* Call progress already has the moving light and voice ribbon. */
-    if (s_glass && s_avatar_up && muse_voice_in_call() && presence != MUSE_PRESENCE_APPROVAL) {
+    if (s_glass && s_avatar_up && muse_voice_animating() && presence != MUSE_PRESENCE_APPROVAL) {
         ring = 0;
         spin = false;
     }
@@ -5257,7 +5276,7 @@ static void frame_tick_body(void)
     float now = (float)esp_timer_get_time() / 1e6f;
 
     if (mode != s_last_mode) {
-        if (muse_voice_in_call()) s_level = 0;   /* do not smooth speaker energy into the mic meter */
+        if (muse_voice_animating()) s_level = 0;   /* do not smooth speaker energy into the mic meter */
         muse_perf_face();
         bool to_face = mode == MUSE_MODE_LISTENING;
 #if CONFIG_MUSE_BOARD_WXM_WG1200
@@ -5373,7 +5392,7 @@ static void frame_tick_body(void)
             .level=(uint16_t)(pose.level<0?0:pose.level>1?1000:pose.level*1000),
             .mode=(uint8_t)pose.mode,
             .working=pose.working>0,
-            .reply_has_audio=muse_voice_in_call(),
+            .reply_has_audio=muse_voice_animating(),
         };
         muse_pixel_geometry_t g;
         if(muse_pixel_geometry(&pixel->pack,s_muse_src.header.w,&p,&g)) {

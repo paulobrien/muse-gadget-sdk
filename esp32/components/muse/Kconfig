@@ -931,6 +931,7 @@ if MUSE_REALTIME_VOICE
     config MUSE_SQUARE_BT_VOICE
         bool "Wi-Fi conversation with Bluetooth voice fallback on S3-18"
         depends on MUSE_BOARD_WAVESHARE_S3_18 && MUSE_GADGET_BLE_AUDIO && MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+        depends on MUSE_GADGET_BLE_LIVE_CALL
         depends on MUSE_GADGET_KEEP_WIFI_OWNER && !MUSE_GADGET_BLE_QUEUE && !MUSE_GADGET_BLE_SMP
         depends on MUSE_REALTIME_VOICE && MUSE_ENHANCED_UI && MUSE_AVATAR_ANIMATIONS
         default n

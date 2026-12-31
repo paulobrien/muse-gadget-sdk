@@ -88,7 +88,7 @@ static bool voice_phase(muse_mode_t mode) {
     return mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING;
 }
 static unsigned voice_rate(muse_mode_t mode) {
-    return voice_phase(mode) && muse_voice_in_call()?call_fps():0;
+    return voice_phase(mode) && muse_voice_animating()?call_fps():0;
 }
 static uint8_t *s_upload;
 static size_t s_upload_size,s_upload_offset;
@@ -356,7 +356,7 @@ static void run(void *arg) {
             if(!paused_since)paused_since=now;
             /* Freeze in place during a short trip to Settings. Retain the
              * decoder cursor, and do not expose the different still image. */
-            if(now-paused_since>(muse_voice_in_call()?CALL_HOLD_US:HOLD_US) || muse_state_asleep()) {idle_stop=true;break;}
+            if(now-paused_since>(muse_voice_animating()?CALL_HOLD_US:HOLD_US) || muse_state_asleep()) {idle_stop=true;break;}
             vTaskDelay(pdMS_TO_TICKS(40));continue;
         }
         if(paused_since)due=now;

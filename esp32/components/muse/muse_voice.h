@@ -125,7 +125,15 @@ void muse_voice_notes_forget(void);
 bool muse_voice_wifi_busy(void);
 #if CONFIG_MUSE_SQUARE_BT_VOICE
 bool muse_voice_phone_busy(void);
+bool muse_voice_phone_reply(void);
+bool muse_voice_phone_held(void);
+void muse_voice_stop_phone_reply(void);
+bool muse_voice_phone_call_ready(void);
+/* Display state only. Never use this to authorize a mic or choose a transport. */
+bool muse_voice_animating(void);
 const char *muse_voice_transport(void);
+#else
+static inline bool muse_voice_animating(void) { return muse_voice_in_call(); }
 #endif
 
 /* The talk input was let go (input task): a musegadgets client gets
