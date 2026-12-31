@@ -238,9 +238,15 @@ esp_err_t muse_settings_init(void)
     atomic_store(&s_theme,b<=MUSE_THEME_LAST?b:MUSE_THEME_AUTO);
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+    b = MUSE_AVATAR_STILL;
+    load_u8("avatar_src_v1", &b);
+    atomic_store(&s_avatar_source, b <= MUSE_AVATAR_STILL ? b : MUSE_AVATAR_BUILTIN);
+#else
     b = MUSE_AVATAR_BUILTIN;
     load_u8("avatar_src_v1", &b);
     atomic_store(&s_avatar_source, b == MUSE_AVATAR_PERSONAL ? b : MUSE_AVATAR_BUILTIN);
+#endif
 #endif
 #if MUSE_REPLY_SOUND
     if (nvs_get_u8(s_nvs, "reply_sound", &b) != ESP_OK || b >= MUSE_REPLY_COUNT) {
@@ -348,7 +354,11 @@ muse_avatar_source_t muse_settings_avatar_source(void) {
 }
 
 esp_err_t muse_settings_set_avatar_source(muse_avatar_source_t source) {
-    if (source != MUSE_AVATAR_BUILTIN && source != MUSE_AVATAR_PERSONAL) return ESP_ERR_INVALID_ARG;
+    if (source != MUSE_AVATAR_BUILTIN && source != MUSE_AVATAR_PERSONAL
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+        && source != MUSE_AVATAR_STILL
+#endif
+    ) return ESP_ERR_INVALID_ARG;
     esp_err_t err = ESP_OK;
     LOCKED({
         if (atomic_load(&s_avatar_source) != (unsigned)source) {

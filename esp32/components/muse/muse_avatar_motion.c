@@ -334,7 +334,7 @@ static void run(void *arg) {
     int resident=-1;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
-        if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
+        if(!bound || !atomic_load(&s_enabled) || !muse_avatar_personal_allowed()) break;
         if(atomic_load(&s_yields)) { epoch=wanted_epoch; idle_stop=true; break; }
         if(wanted_epoch!=epoch || (resident>=0 && atomic_load(&s_want)!=resident)) {
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
@@ -480,7 +480,7 @@ void muse_avatar_motion_wake(void) {
     atomic_store(&s_finished,-1);
 }
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
-    if(!atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) {atomic_store(&s_want,-1);return;}
+    if(!atomic_load(&s_enabled) || !muse_avatar_personal_allowed()) {atomic_store(&s_want,-1);return;}
     unsigned coverage=atomic_load(&s_coverage);
     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;

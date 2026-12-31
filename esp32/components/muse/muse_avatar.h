@@ -29,6 +29,7 @@ void muse_avatar_select(muse_avatar_source_t source);
 void muse_avatar_refresh(void);
 void muse_avatar_clear(void);
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+muse_avatar_source_t muse_avatar_mode(void);
 const char *muse_avatar_auto_updates(void);
 void muse_avatar_toggle_updates(void);
 #endif

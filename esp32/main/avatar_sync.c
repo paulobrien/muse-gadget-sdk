@@ -159,7 +159,8 @@ bool muse_avatar_personal_allowed(void) {
 }
 bool avatar_sync_motion_keys(uint8_t source[32], uint8_t binding[32]) {
     portENTER_CRITICAL(&s_image_guard);
-    bool ok=s_motion_bound && !atomic_load(&s_binding_blocked) && atomic_load(&s_source)==MUSE_AVATAR_PERSONAL;
+    /* Provisioning a gateway requires the paired still, even in Personal. */
+    bool ok=s_motion_bound && !atomic_load(&s_binding_blocked) && muse_avatar_source()==MUSE_AVATAR_PERSONAL;
     if (ok) { memcpy(source,s_motion_source,32); memcpy(binding,s_motion_binding,32); }
     portEXIT_CRITICAL(&s_image_guard); return ok;
 }
@@ -320,9 +321,31 @@ bool avatar_sync_console(const char *line) {
                (unsigned)avatar_webp_live_bytes(), atomic_load(&s_completions),alpha?"true":"false",alpha_export?"true":"false");
         muse_avatar_release(image); return true;
     }
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+    if (!strcmp(line,"avatar.mode")) {
+        muse_avatar_source_t mode=muse_avatar_mode();
+        printf("@avatar_mode {\"mode\":\"%s\",\"saved\":%s}\n",
+               mode==MUSE_AVATAR_BUILTIN ? "builtin" : mode==MUSE_AVATAR_STILL ? "personal" : "enhanced",
+               mode==muse_settings_avatar_source() ? "true" : "false");
+        return true;
+    }
+    if (!strcmp(line,"avatar.mode=personal") || !strcmp(line,"avatar.mode=enhanced") ||
+        !strcmp(line,"avatar.mode=builtin")) {
+        muse_avatar_select(!strcmp(line,"avatar.mode=builtin") ? MUSE_AVATAR_BUILTIN :
+                           !strcmp(line,"avatar.mode=personal") ? MUSE_AVATAR_STILL : MUSE_AVATAR_PERSONAL);
+        return true;
+    }
+#endif
     if (!strcmp(line, "avatar.source=builtin") || !strcmp(line, "avatar.source=personal")) {
         muse_state_set_asleep(false); muse_state_poke();
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+        /* A legacy request for a portrait must not opt into a gateway. */
+        if (!strcmp(line, "avatar.source=personal")) {
+            if (muse_avatar_source() == MUSE_AVATAR_BUILTIN) muse_avatar_select(MUSE_AVATAR_STILL);
+        } else muse_avatar_select(MUSE_AVATAR_BUILTIN);
+#else
         muse_avatar_select(!strcmp(line, "avatar.source=personal") ? MUSE_AVATAR_PERSONAL : MUSE_AVATAR_BUILTIN);
+#endif
         return true;
     }
     if (!strcmp(line, "avatar.refresh")) { muse_avatar_refresh(); return true; }
@@ -341,7 +364,7 @@ bool avatar_sync_console(const char *line) {
 const muse_avatar_image_t *muse_avatar_acquire(void) {
     image_t *image = NULL;
     portENTER_CRITICAL(&s_image_guard);
-    if (atomic_load(&s_source) == MUSE_AVATAR_PERSONAL && !atomic_load(&s_binding_blocked) && s_image) {
+    if (muse_avatar_source() == MUSE_AVATAR_PERSONAL && !atomic_load(&s_binding_blocked) && s_image) {
         image = s_image; image->refs++;
     }
     portEXIT_CRITICAL(&s_image_guard);
@@ -456,7 +479,7 @@ static bool begin_refresh(int64_t *next) {
 #endif
 }
 static bool cancelled(unsigned generation) {
-    return generation != atomic_load(&s_generation) || atomic_load(&s_source) != MUSE_AVATAR_PERSONAL;
+    return generation != atomic_load(&s_generation) || muse_avatar_source() != MUSE_AVATAR_PERSONAL;
 }
 
 static void *request_alloc(size_t n) {
@@ -929,7 +952,7 @@ static void worker_task(void *arg) {
     for (;;) {
         unsigned jobs = atomic_exchange(&s_jobs, 0);
         unsigned generation = atomic_load(&s_generation);
-        muse_avatar_source_t source = muse_avatar_source();
+        muse_avatar_source_t source = atomic_load(&s_source);
         if (source != muse_settings_avatar_source() && muse_settings_set_avatar_source(source) != ESP_OK) {
             unsigned expected = source;
             if (atomic_compare_exchange_strong(&s_source, &expected, muse_settings_avatar_source())) {
@@ -1043,9 +1066,19 @@ void muse_avatar_start(void) {
 #endif
     if (muse_avatar_source() == MUSE_AVATAR_PERSONAL || (atomic_load(&s_jobs) & JOB_CLEAR)) worker_kick();
 }
-muse_avatar_source_t muse_avatar_source(void) { return atomic_load(&s_source); }
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+muse_avatar_source_t muse_avatar_mode(void) { return atomic_load(&s_source); }
+#endif
+muse_avatar_source_t muse_avatar_source(void) {
+    muse_avatar_source_t mode = atomic_load(&s_source);
+    return mode == MUSE_AVATAR_STILL ? MUSE_AVATAR_PERSONAL : mode;
+}
 void muse_avatar_select(muse_avatar_source_t source) {
-    if (source != MUSE_AVATAR_BUILTIN && source != MUSE_AVATAR_PERSONAL) return;
+    if (source != MUSE_AVATAR_BUILTIN && source != MUSE_AVATAR_PERSONAL
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+        && source != MUSE_AVATAR_STILL
+#endif
+    ) return;
     bool changed=atomic_load(&s_source)!=(unsigned)source;
     atomic_store(&s_source, source); atomic_fetch_add(&s_generation, 1);
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -1053,7 +1086,7 @@ void muse_avatar_select(muse_avatar_source_t source) {
 #else
     (void)changed;
 #endif
-    atomic_store(&s_status, source == MUSE_AVATAR_PERSONAL ? "Updating" : "Built-in");
+    atomic_store(&s_status, source == MUSE_AVATAR_BUILTIN ? "Built-in" : "Updating");
     atomic_fetch_or(&s_jobs, JOB_REFRESH); worker_kick();
 }
 void muse_avatar_refresh(void) { if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) { atomic_fetch_or(&s_jobs, JOB_REFRESH); worker_kick(); } }

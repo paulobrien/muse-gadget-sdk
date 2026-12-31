@@ -4233,30 +4233,52 @@ static const page_t APPEARANCE={&s_appearance,build_appearance,NULL};
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
 static lv_obj_t *s_updates_value, *s_updates_row, *s_updates_help;
+static lv_obj_t *s_personal_value, *s_enhanced_value;
+static const char *avatar_label(void) {
+    switch (muse_avatar_mode()) {
+    case MUSE_AVATAR_PERSONAL: return "Enhanced";
+    case MUSE_AVATAR_STILL: return "Personal";
+    default: return "Built-in";
+    }
+}
 static void on_avatar_updates(lv_event_t *e) {
     (void)e;
-    if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) muse_avatar_toggle_updates();
+    if (muse_avatar_mode() == MUSE_AVATAR_PERSONAL) muse_avatar_toggle_updates();
 }
-#endif
+static void on_avatar_source(lv_event_t *e) {
+    muse_avatar_source_t mode = (muse_avatar_source_t)(uintptr_t)lv_event_get_user_data(e);
+    if (mode != muse_avatar_mode()) muse_avatar_select(mode);
+}
+#else
+static const char *avatar_label(void) {
+    return muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in";
+}
 static void on_avatar_source(lv_event_t *e) {
     (void)e;
     muse_avatar_select(muse_avatar_source() == MUSE_AVATAR_PERSONAL ? MUSE_AVATAR_BUILTIN : MUSE_AVATAR_PERSONAL);
 }
+#endif
 static void on_avatar_refresh(lv_event_t *e) { (void)e; muse_avatar_refresh(); }
 static void on_avatar_clear(lv_event_t *e) { (void)e; muse_avatar_clear(); }
 static void tick_avatar(void) {
-    set_text(s_avatar_source, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
     set_text(s_avatar_status, muse_avatar_status());
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
-    bool personal = muse_avatar_source() == MUSE_AVATAR_PERSONAL;
-    const char *value = personal ? muse_avatar_auto_updates() : "Off";
+    muse_avatar_source_t mode = muse_avatar_mode();
+    bool enhanced = mode == MUSE_AVATAR_PERSONAL;
+    set_text(s_avatar_source, mode == MUSE_AVATAR_BUILTIN ? "On" : "");
+    set_text(s_personal_value, mode == MUSE_AVATAR_STILL ? "On" : "");
+    set_text(s_enhanced_value, enhanced ? "On" : "");
+    const char *value = enhanced ? muse_avatar_auto_updates() : "Off";
     bool setup = !strcmp(value, "USB setup");
     set_text(s_updates_value, value);
-    if (personal && !setup) lv_obj_remove_state(s_updates_row, LV_STATE_DISABLED);
+    if (enhanced && !setup) lv_obj_remove_state(s_updates_row, LV_STATE_DISABLED);
     else lv_obj_add_state(s_updates_row, LV_STATE_DISABLED);
-    set_text(s_updates_help, !personal ? "Select My Muse for animations." :
-             setup ? "Connect by USB to set up the animation service in the web flasher." :
-                     "Download new outfit animations automatically. Saved clips still play when off.");
+    set_text(s_updates_help, mode == MUSE_AVATAR_BUILTIN ? "Uses the built-in character." :
+             !enhanced ? "Your portrait updates directly from Muse. No gateway." :
+             setup ? "Use the web flasher to add a gateway. Saved clips still play." :
+             "Your gateway converts outfit clips. Saved clips still play when off.");
+#else
+    set_text(s_avatar_source, avatar_label());
 #endif
     if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
     else lv_obj_add_state(s_avatar_refresh, LV_STATE_DISABLED);
@@ -4264,10 +4286,14 @@ static void tick_avatar(void) {
 static void build_avatar_page(lv_obj_t *tile) {
     lv_obj_t *list;
     s_avatar = page(tile, "AVATAR", true, &list);
-    row(list, NULL, "Source", &s_avatar_source, on_avatar_source, NULL);
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
-    s_updates_row = row(list, NULL, "Auto updates", &s_updates_value, on_avatar_updates, NULL);
+    row(list, NULL, "Built-in", &s_avatar_source, on_avatar_source, (void *)(uintptr_t)MUSE_AVATAR_BUILTIN);
+    row(list, NULL, "Personal", &s_personal_value, on_avatar_source, (void *)(uintptr_t)MUSE_AVATAR_STILL);
+    row(list, NULL, "Enhanced", &s_enhanced_value, on_avatar_source, (void *)(uintptr_t)MUSE_AVATAR_PERSONAL);
     s_updates_help = note(list, "");
+    s_updates_row = row(list, NULL, "Auto updates", &s_updates_value, on_avatar_updates, NULL);
+#else
+    row(list, NULL, "Source", &s_avatar_source, on_avatar_source, NULL);
 #endif
     s_avatar_status = info_row(list, "Status");
     s_avatar_refresh = row(list, LV_SYMBOL_REFRESH, "Refresh now", NULL, on_avatar_refresh, NULL);
@@ -4482,7 +4508,7 @@ static void tick_home(void)
     set_text(s_home_appearance,appearance_name());
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
-    set_text(s_home_avatar, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
+    set_text(s_home_avatar, avatar_label());
 #endif
     sync_dev_row();
     muse_wifi_status_t w;

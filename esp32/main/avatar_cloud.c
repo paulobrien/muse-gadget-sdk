@@ -131,11 +131,15 @@ bool avatar_cloud_console(const char *line) {
             if(ok) {
                 snprintf(config,sizeof(config),"%s %s",binding,line+17);
                 ok=config_set_str(STORE,config);
-                if(ok)updates=ENABLED;
+                if(ok) {
+                    updates=ENABLED;
+                    /* USB provisioning explicitly opts into animation sync. */
+                    if(muse_avatar_mode()==MUSE_AVATAR_STILL)muse_avatar_select(MUSE_AVATAR_PERSONAL);
+                }
                 memset(config,0,sizeof(config));
             }
         }
-        if(updates==PAUSED || updates==PAUSING)ok=false;
+        if(updates==PAUSED || updates==PAUSING || muse_avatar_mode()!=MUSE_AVATAR_PERSONAL)ok=false;
         if(ok) {
             state="queued"; http=0; received=0; installed=0;
             atomic_fetch_add(&changes,1);
@@ -152,7 +156,7 @@ static bool stop(uintptr_t unused) {
     (void)unused;
     uint8_t a[32],b[32];
     muse_mode_t mode=muse_state_mode(NULL);
-    return updates!=ENABLED || generation!=atomic_load(&changes) || !noise_ctrl_is_connected() || muse_voice_in_call() ||
+    return muse_avatar_mode()!=MUSE_AVATAR_PERSONAL || updates!=ENABLED || generation!=atomic_load(&changes) || !noise_ctrl_is_connected() || muse_voice_in_call() ||
         mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_THINKING ||
         !avatar_sync_motion_keys(a,b) || memcmp(a,source,32) || memcmp(b,owner,32);
 }
@@ -359,7 +363,7 @@ void avatar_cloud_tick(void) {
     static int64_t retry;
     static unsigned delay=60;
     uint8_t a[32],b[32];
-    if(updates!=ENABLED) {
+    if(muse_avatar_mode()!=MUSE_AVATAR_PERSONAL || updates!=ENABLED) {
         seen=false;
         if(updates==PAUSED)state="paused";
         return;
@@ -374,7 +378,7 @@ void avatar_cloud_tick(void) {
     if(esp_timer_get_time()<retry)return;
     retry=INT64_MAX;
     char config[CONFIG_BYTES]={0};
-    if(read_service(config)!=ENABLED || updates!=ENABLED) {
+    if(read_service(config)!=ENABLED || updates!=ENABLED || muse_avatar_mode()!=MUSE_AVATAR_PERSONAL) {
         retry=esp_timer_get_time()+15000000;
         state="waiting";
         return;

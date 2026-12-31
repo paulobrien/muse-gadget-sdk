@@ -15,7 +15,13 @@
 #include <stdint.h>
 
 enum { MUSE_AVATAR_MAX_EDGE = 466, MUSE_AVATAR_MAX_PIXELS = 466 * 466 };
-typedef enum { MUSE_AVATAR_BUILTIN = 0, MUSE_AVATAR_PERSONAL = 1 } muse_avatar_source_t;
+/* Preserve the old personal value for installations with local clips or
+ * a gateway. The still-only choice maps to the same source for rendering. */
+typedef enum {
+    MUSE_AVATAR_BUILTIN = 0,
+    MUSE_AVATAR_PERSONAL = 1,
+    MUSE_AVATAR_STILL = 2,
+} muse_avatar_source_t;
 typedef enum { MUSE_AVATAR_NEAREST, MUSE_AVATAR_BILINEAR, MUSE_AVATAR_FAST_SMOOTH } muse_avatar_filter_t;
 typedef struct {
     const uint16_t *pixels;

@@ -48,7 +48,11 @@
  * a backend-only host harness use the interface before copying the new header. */
 extern bool muse_avatar_copy_image_key(const muse_avatar_image_t *image,uint8_t out[32]);
 /* The pack shows on the My Muse source only. */
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+static bool pixel_source(void) {return muse_avatar_mode()==MUSE_AVATAR_PERSONAL;}
+#else
 static bool pixel_source(void) {return muse_avatar_source()==MUSE_AVATAR_PERSONAL;}
+#endif
 #else
 /* Without avatar sync the avatar face's stored picture is the source
  * (mg_face.c keys it); the Watch face's Pixel choice shows the pack. */
