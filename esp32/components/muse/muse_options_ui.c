@@ -21,7 +21,7 @@
 #include <stdint.h>
 #include <math.h>
 
-static lv_obj_t *s_overlay, *s_panel, *s_open;
+static lv_obj_t *s_overlay, *s_panel, *s_open, *s_count;
 static const lv_font_t *s_font;
 static muse_options_t *s_view;
 static uint32_t s_seen_generation, s_seen_revision;
@@ -42,11 +42,29 @@ static void open_options(lv_event_t *e)
     muse_state_poke();
 }
 
-static void outside_clicked(lv_event_t *e)
+uint32_t muse_options_ui_generation(void)
 {
-    if (lv_event_get_target(e) != s_overlay) return;
+    return s_shown && s_expanded ? s_seen_generation : 0;
+}
+
+void muse_options_ui_back(uint32_t generation)
+{
+    if (!generation || generation != muse_options_ui_generation()) return;
+    s_dragged = true;
     s_expanded = false;
     muse_state_poke();
+    muse_state_nudge();
+}
+
+static void back_clicked(lv_event_t *e)
+{
+    (void)e;
+    muse_options_ui_back(muse_options_ui_generation());
+}
+
+static void outside_clicked(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == s_overlay) back_clicked(e);
 }
 
 static void select_option(lv_event_t *e)
@@ -68,7 +86,7 @@ static void select_option(lv_event_t *e)
     }
     /* A list that fits has no scroll object to consume a drag. Still require
      * a stationary tap, rather than selecting its row on release. */
-    if (code != LV_EVENT_CLICKED || s_dragged) return;
+    if (code != LV_EVENT_CLICKED || s_dragged || !muse_options_ui_generation()) return;
     int index = (int)(intptr_t)lv_event_get_user_data(e);
     if (muse_options_request(s_view->generation, index)) s_expanded = false;
     muse_state_poke();
@@ -114,7 +132,7 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_overlay, outside_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
-    s_panel = lv_obj_create(s_overlay);
+    lv_obj_t *card = lv_obj_create(s_overlay);
     int panel_w = width * 78 / 100, panel_h = height * 72 / 100;
     if (round) {
         /* Every corner, including the scrollbar, must fit within the circle.
@@ -127,15 +145,41 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
             panel_h = (int)(panel_h * diameter / diagonal);
         }
     }
-    lv_obj_set_size(s_panel, panel_w, panel_h);
-    lv_obj_center(s_panel);
-    muse_theme_set_style_bg_color(s_panel, lv_color_hex(0x1a1530), 0);
-    lv_obj_set_style_border_width(s_panel, 1, 0);
-    muse_theme_set_style_border_color(s_panel, lv_color_hex(0x8c6ed4), 0);
-    lv_obj_set_style_radius(s_panel, 18, 0);
-    lv_obj_set_style_shadow_width(s_panel, 0, 0);
-    lv_obj_set_style_outline_width(s_panel, 0, 0);
-    lv_obj_set_style_clip_corner(s_panel, true, 0);
+    lv_obj_set_size(card, panel_w, panel_h);
+    lv_obj_center(card);
+    muse_theme_set_style_bg_color(card, lv_color_hex(0x1a1530), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    muse_theme_set_style_border_color(card, lv_color_hex(0x8c6ed4), 0);
+    lv_obj_set_style_radius(card, 18, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
+    lv_obj_set_style_outline_width(card, 0, 0);
+    lv_obj_set_style_clip_corner(card, true, 0);
+    s_panel = card;
+    if (panel_w >= 250 && panel_h >= 200) {
+        /* The choices can be below the fold. Keep their count and Back
+         * visible while only the question and answers scroll. */
+        lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_t *back = lv_button_create(card);
+        lv_obj_set_size(back, 104, 44);
+        lv_obj_align(back, LV_ALIGN_TOP_LEFT, 6, 6);
+        lv_obj_set_style_pad_all(back, 0, 0);
+        lv_obj_set_style_shadow_width(back, 0, 0);
+        muse_theme_set_style_bg_color(back, lv_color_hex(0x302642), 0);
+        lv_obj_t *caption = label(back, LV_SYMBOL_LEFT " Back");
+        lv_obj_set_width(caption, LV_SIZE_CONTENT);
+        lv_obj_center(caption);
+        lv_obj_add_event_cb(back, back_clicked, LV_EVENT_CLICKED, NULL);
+
+        s_count = label(card, "");
+        lv_obj_set_width(s_count, LV_SIZE_CONTENT);
+        lv_obj_align(s_count, LV_ALIGN_TOP_RIGHT, -14, (56 - lv_font_get_line_height(font)) / 2);
+        s_panel = lv_obj_create(card);
+        lv_obj_remove_style_all(s_panel);
+        lv_obj_set_size(s_panel, lv_pct(100), panel_h - 58);
+        lv_obj_align(s_panel, LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv_obj_set_style_pad_row(s_panel, 10, 0);
+    }
     lv_obj_set_style_pad_all(s_panel, 12, 0);
     lv_obj_set_flex_flow(s_panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(s_panel, LV_DIR_VER);
@@ -156,6 +200,7 @@ void muse_options_ui_tick(bool available)
         s_seen_revision = s_view->revision;
         lv_obj_clean(s_panel);
         if (have) {
+            if (s_count) lv_label_set_text_fmt(s_count, "%d %s", s_view->count, s_view->count == 1 ? "choice" : "choices");
             lv_obj_t *question = label(s_panel, s_view->question[0] ? s_view->question : "Choose an option");
             lv_obj_set_style_text_line_space(question, 4, 0);
             for (int i = 0; i < s_view->count; ++i) {

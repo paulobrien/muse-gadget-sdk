@@ -3379,6 +3379,14 @@ static bool s_swipe_told;   /* this touch's "a swipe" line went */
 /* The prompts' showing as this touch went down (as s_ok_seq: a finger's where it was last read lifted, an injected
  * touch's made then): the back gesture dismisses only a prompt on show before its finger went down. */
 static uint32_t s_swipe_seq;
+static uint32_t s_swipe_question;
+
+static uint32_t visible_question(void)
+{
+    if (s_dark || muse_state_asleep() || muse_ui_card_shown() ||
+        muse_passcode_ui_locked_face() || !face_shown()) return 0;
+    return muse_options_ui_generation();
+}
 
 /* The pointer's sample now (LVGL's last read of the panel) into the swipe
  * tracker: at its touch-down and lift (the indev's events), on a timer at
@@ -3403,6 +3411,7 @@ static void swipe_down(lv_indev_t *indev)
     s_swipe.down = false;   /* a new touch, whatever the last lift's sample was */
     muse_swipe_sample(&s_swipe, true, p.x, p.y);
     s_swipe_told = false;
+    s_swipe_question = visible_question();
     s_swipe_seq = touch_real() ? muse_input_touch_press_seq() : muse_input_touch_now();
 }
 
@@ -3412,6 +3421,15 @@ static void swipe_down(lv_indev_t *indev)
 static void swipe_lift(void)
 {
     bool swiped = muse_ui_touch_swiped();
+    if (s_swipe_question && s_swipe.down && swiped && s_swipe_indev &&
+        s_swipe_question == visible_question() && !lv_indev_get_scroll_obj(s_swipe_indev)) {
+        lv_point_t end;
+        lv_indev_get_point(s_swipe_indev, &end);
+        if (muse_swipe_back(end.x - s_swipe.x0, end.y - s_swipe.y0)) {
+            muse_options_ui_back(s_swipe_question);
+        }
+    }
+    s_swipe_question = 0;
     s_swipe.down = false;
     bool dismissed = false;
     if (swiped && muse_link_state() == MUSE_LINK_CONFIRM && muse_link_confirm_dismiss_touch(s_swipe_seq, &dismissed)
@@ -3790,8 +3808,13 @@ static void build_overlays(void)
 
 #if CONFIG_MUSE_HATCH
     /* Answers go out through the voice task, which display-only boards don't run. */
-    if (muse_board->touch && (muse_board->audio_init || muse_board->mic_init))
+    if (muse_board->touch && (muse_board->audio_init || muse_board->mic_init)) {
+#if AMOLED_FACE
+        muse_options_ui_start(s_w, s_h, muse_board->round, amoled_reply());
+#else
         muse_options_ui_start(s_w, s_h, muse_board->round, caption_font());
+#endif
+    }
 #endif
 
     /* The passcode lock's screens on the v1.0 home: on the top layer

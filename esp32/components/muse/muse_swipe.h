@@ -43,6 +43,12 @@ typedef struct {
     int16_t max;    /* the farthest it got from there, on either axis (px) */
 } muse_swipe_t;
 
+/* A deliberate right swipe. Leave diagonal reading gestures to the list. */
+static inline bool muse_swipe_back(int dx, int dy)
+{
+    return dx >= 48 && dx * 2 >= 3 * (dy < 0 ? -dy : dy);
+}
+
 /* Either axis past the slop: a swipe (the slop is per axis, "<= 12 px"). */
 static inline bool muse_swipe_past_slop(int dx, int dy)
 {

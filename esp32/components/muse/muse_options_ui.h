@@ -16,8 +16,12 @@
 
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "lvgl.h"
 void muse_options_ui_start(int width, int height, bool round, const lv_font_t *font);
 void muse_options_ui_tick(bool available);
 /* The picker covers the screen: its touches are not the face's push-to-talk. */
 bool muse_options_ui_open(void);
+/* LVGL task only. Collapse the same question that was visible at touch-down. */
+uint32_t muse_options_ui_generation(void);
+void muse_options_ui_back(uint32_t generation);
