@@ -270,7 +270,7 @@ static void diagnostics(void)
         s_regs[0x64] = 0xf8 | i;
         assert(muse_pmu_diagnostics(&d) == ESP_OK);
         assert(d.power.battery_mv == 4200 && d.power.battery_pct == 95);
-        assert(d.state == 4 && d.power.charge_done && !d.power.charging);
+        assert((d.status2 & 7) == 4 && d.power.charge_done && !d.power.charging);
         assert(d.target_mv == target[i] && d.target_code == i);
         assert(d.dc == 1 && d.ldo == 0x181);
     }

@@ -1238,7 +1238,8 @@ class WakeWordCallGlue(unittest.TestCase):
             stage = Path(cls.tmp.name) / f'call{call}'
             stage.mkdir()
             # The glue and the headers it shares with the input task, byte for byte; the rest are the fakes.
-            for name in ('muse_wakeword_glue.c', 'muse_wakeword_glue.h', 'muse_input.h', 'muse_press_order.h', 'muse_wake_policy.h'):
+            for name in ('muse_wakeword_glue.c', 'muse_wakeword_glue.h', 'muse_input.h', 'muse_press_order.h',
+                         'muse_wake_policy.h', 'muse_personal.h', 'muse_phrase.h'):
                 shutil.copyfile(muse / name, stage / name)
             shutil.copyfile(ROOT / 'tests/muse_wakeword_glue_fakes.h', stage / 'muse_wakeword_glue_fakes.h')
             for name in cls.STUBS:
@@ -1253,7 +1254,7 @@ class WakeWordCallGlue(unittest.TestCase):
                 [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', *SANITIZE,
                  '-include', str(ROOT / 'tests/host_compat.h'), '-I', str(stage), '-I', str(WW / 'include'),
                  str(ROOT / 'tests/muse_wakeword_glue_harness.c'), str(WW / 'muse_wakeword_core.c'),
-                 '-o', str(binary)], capture_output=True, text=True)
+                 '-lm', '-o', str(binary)], capture_output=True, text=True)
             if result.returncode:
                 raise AssertionError(result.stdout + result.stderr)
             cls.binaries[call] = binary

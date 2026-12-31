@@ -24,7 +24,19 @@
 #include <string.h>
 
 #include <muse_wakeword_glue_fakes.h>   /* the staged copy the stub headers include (test_muse_wakeword.py) */
+#if CONFIG_MUSE_LONG_NOTES
+static bool muse_voice_in_call(void) { return false; }
+#endif
 #include "muse_wakeword_glue.c"
+
+#if MUSE_PERSONAL_WAKE
+bool muse_personal_read(uint8_t *data, size_t *bytes)
+{
+    (void)data;
+    *bytes = 0;  /* No enrolled phrase. Use the built-in detector. */
+    return true;
+}
+#endif
 
 /* The input queue: what the glue posted (a hands-free note's synthetic edges). */
 static muse_input_event_t posted[64];
