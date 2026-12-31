@@ -2613,10 +2613,13 @@ static void print_power_live(void)
     }
     printf("@power.live {\"battery_pct\":%d,\"battery_mv\":%d,\"usb\":%s,\"charging\":%s,"
            "\"charge_done\":%s,\"phase\":\"%s\",\"target_mv\":%u,\"target_code\":%u,"
-           "\"dcdc_mask\":%u,\"ldo_mask\":%u,\"rails\":[%s]}\n",
+           "\"dcdc_mask\":%u,\"ldo_mask\":%u,\"rails\":[%s],"
+           "\"status1\":%u,\"status2\":%u,\"vindpm\":%u,\"iin\":%u,"
+           "\"icc\":%u,\"iterm\":%u,\"timer\":%u}\n",
            d.power.battery_pct, d.power.battery_mv, d.power.usb ? "true" : "false",
            d.power.charging ? "true" : "false", d.power.charge_done ? "true" : "false",
-           phases[d.state], d.target_mv, d.target_code, d.dc, d.ldo, names);
+           phases[d.status2 & 7], d.target_mv, d.target_code, d.dc, d.ldo, names,
+           d.status1, d.status2, d.vindpm, d.iin, d.icc, d.iterm, d.timer);
 }
 
 static void print_power_history(void)

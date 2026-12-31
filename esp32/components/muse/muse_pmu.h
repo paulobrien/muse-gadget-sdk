@@ -67,7 +67,8 @@ esp_err_t muse_pmu_read_power(muse_power_t *out);
 
 typedef struct {
     muse_power_t power;
-    uint8_t state, dc, target_code;
+    uint8_t status1, status2, dc, target_code;
+    uint8_t vindpm, iin, icc, iterm, timer;
     uint16_t ldo, target_mv;
 } muse_pmu_diag_t;
 esp_err_t muse_pmu_diagnostics(muse_pmu_diag_t *out);
