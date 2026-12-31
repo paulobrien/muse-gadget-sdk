@@ -133,7 +133,10 @@ static void motion_irq(void *arg)
 
 #if MUSE_ROUND_WOM || MUSE_SQUARE_FIFO
 #if MUSE_SQUARE_FIFO
-#define MUSE_CMD_TRIES 6
+/* Six 3 ms waits expired before even one low-power sample period on
+ * the 1.8 V2. Return immediately on acknowledgement, bound a stalled
+ * command to just over two periods at the 1 kHz firmware tick. */
+#define MUSE_CMD_TRIES 36
 #else
 #define MUSE_CMD_TRIES 56
 #endif
