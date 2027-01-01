@@ -347,13 +347,14 @@ static void tile_scroll_cb(lv_event_t *e)
         if (s_drag_start && lv_indev_active() == s_indev && !atomic_load(&s_swipe_paused)) {
             atomic_store(&s_drag_recognised_us, (unsigned)(esp_timer_get_time() - s_drag_start));
             s_drag_first = true;
-            lv_timer_ready(lv_display_get_refr_timer(lv_obj_get_display(s_tv)));
         }
         swipe_pause(true);
         /* Only the tileview owns this path. A child list or the volume
          * slider keeps its native motion. Direct drags have no animation. */
         lv_anim_t *snap = lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN ? lv_event_get_scroll_anim(e) : NULL;
         if (snap) lv_anim_set_duration(snap, lv_anim_speed_clamped(s_w * 3, 100, 154));
+        else if (lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN)
+            lv_timer_ready(lv_display_get_refr_timer(lv_obj_get_display(s_tv)));
         if (snap || lv_obj_is_scrolling(s_tv)) {
             /* A page strip already fits one draw buffer. Avoid walking
              * both object trees a second time to split it between workers. */

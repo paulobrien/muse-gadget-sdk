@@ -54,15 +54,7 @@ bool muse_latest_reply_bench(const char *command)
 /* Mark truncation in the display copy without growing its fixed buffer. */
 static void prepare_display(char *text, bool shortened)
 {
-    muse_text_strip_markdown(text, 0);
-    muse_text_to_caption(text, MUSE_REVIEW_CAP);
-    if (!shortened) return;
-    size_t end = strlen(text);
-    if (end > MUSE_REVIEW_CAP - 4) {
-        end = MUSE_REVIEW_CAP - 4; // three dots and the terminating NUL
-        while (end && ((unsigned char)text[end] & 0xc0) == 0x80) end--;
-    }
-    memcpy(text + end, "...", 4);
+    muse_text_prepare_reply(text, MUSE_REVIEW_CAP, shortened);
 }
 
 /* Keep the main screen's caption font and let LVGL measure the full label. */

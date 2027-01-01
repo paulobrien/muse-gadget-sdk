@@ -72,6 +72,7 @@ bool muse_text_emoji(const char *s, size_t *len);
 
 /* muse_text_to_ascii() for a caption, which may keep accented letters and emoji. */
 void muse_text_to_caption(char *s, size_t cap);
+void muse_text_prepare_reply(char *text, size_t cap, bool shortened);
 
 /* muse_text_to_caption() for text in fonts without emoji, such as the menu's. */
 void muse_text_to_label(char *s, size_t cap);

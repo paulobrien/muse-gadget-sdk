@@ -406,13 +406,17 @@ static esp_err_t enable_round_termination(void)
     if (rd(0x62, &cc) != ESP_OK || rd(0x64, &target) != ESP_OK ||
         rd(0x67, &timer) != ESP_OK || rd(term_reg, &term) != ESP_OK ||
         rd(REG_STATUS1, &s1) != ESP_OK || rd(REG_STATUS2, &s2) != ESP_OK) return ESP_FAIL;
-    /* Match this unit. Require a battery, normal mode, no input or
+    /* Match this unit. Require USB power, a battery, normal mode, no input or
      * thermal regulation and a defined charging phase. */
-    if (cc != 0x08 || target != 0x02 || timer != 0xe6 || (s1 & 0x0f) != 0x08 ||
+    if (cc != 0x08 || target != 0x02 || timer != 0xe6 || (s1 & 0x2f) != 0x28 ||
         (s2 & 0x08) || (s2 & 7) > 5 || (s2 & 0x60) == 0x60) return ESP_ERR_INVALID_STATE;
     if (term == 0x11) return ESP_OK;
     if (term != 0x01) return ESP_ERR_INVALID_STATE;
-    uint16_t mv = battery_mv();
+    /* Retry a torn sample for display only. Never retry it to authorize a write. */
+    uint8_t hi, lo, confirm;
+    if (rd(REG_VBAT_H, &hi) != ESP_OK || rd(REG_VBAT_L, &lo) != ESP_OK ||
+        rd(REG_VBAT_H, &confirm) != ESP_OK || (hi & 31) != (confirm & 31)) return ESP_ERR_INVALID_STATE;
+    uint16_t mv = ((hi & 31) << 8) | lo;
     if (!mv || mv > 4100) return ESP_ERR_INVALID_STATE;
     uint8_t check;
     if (wr(term_reg, term | enable) != ESP_OK || rd(term_reg, &check) != ESP_OK ||
