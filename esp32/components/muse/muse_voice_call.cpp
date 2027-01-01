@@ -1507,7 +1507,7 @@ static bool pump_mic(int64_t now)
 
 /* ---- Starting ---- */
 
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 /* Only the session task touches the two PTT spill rings. Reserve both
  * before connecting. Never allocate in the receive or speaker paths. */
 static void release_reply_rings()
@@ -1536,7 +1536,7 @@ static bool begin_call(uint32_t gen)
     s_call_gen = gen;
     s_stop_drain_until = 0;
     s_stop_ended = false;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (s_ptt && !reserve_reply_rings()) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "LOW MEMORY");
         return true;
@@ -1647,7 +1647,7 @@ bool muse_voice_call_init(void)
     s_dec = static_cast<uint8_t *>(big_alloc(MUSE_VC_LINE_MAX));
     s_pcm = static_cast<int16_t *>(big_alloc(OUT_SAMPLES * sizeof(int16_t)));
     s_gate = static_cast<muse_vc_reply_gate_t *>(big_alloc(sizeof(muse_vc_reply_gate_t)));
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     const bool rings_ok = true;
 #else
     s_defer.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
@@ -1778,7 +1778,7 @@ bool muse_voice_call_poll(void)
         return true;
     }
     bool ok = poll_once();
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (s_defer.buf && s_call.state == MUSE_VC_IDLE && !s_stop_ended && !s_pending_gen)
         release_reply_rings();
 #endif
@@ -1922,7 +1922,7 @@ void muse_voice_call_disconnected(void)
     s_media_id = s_end_id = 0;
     s_drop = false;
     s_stop_drain_until = 0;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     release_reply_rings();
 #else
     defer_clear();

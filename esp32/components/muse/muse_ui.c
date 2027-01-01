@@ -1640,7 +1640,7 @@ static lv_point_t s_interrupt_start;
 
 static bool can_interrupt_reply(void)
 {
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (muse_voice_phone_reply())
         return !muse_state_asleep() && !s_dark && s_face_active && !muse_menu_is_open();
 #endif
@@ -1688,7 +1688,7 @@ static void on_canvas_clicked(lv_event_t *e)
     if (can_interrupt_reply()) {
         if (armed && !s_volume_swipe.claimed && !s_interrupt_sent) {
             s_interrupt_sent = true;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
             if (muse_voice_phone_reply()) {
                 muse_voice_stop_phone_reply();
                 return;
@@ -4185,7 +4185,7 @@ static void update_chrome(float now)
     bool joining = w.state == MUSE_WIFI_CONNECTING || w.state == MUSE_WIFI_FAILED;
     const char *wifi = w.state == MUSE_WIFI_CONNECTED ||
                        (joining && (muse_board->epaper || (int)(now * 2) % 2 == 0)) ? LV_SYMBOL_WIFI : "";
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     wifi = muse_voice_transport();
 #endif
     if (strcmp(wifi, lv_label_get_text(s_wifi_icon)) != 0) {
@@ -4246,7 +4246,7 @@ static void update_chrome(float now)
     b.state = link >= MG_LINK_SESSION ? MUSE_BLE_CONNECTED : MUSE_BLE_ADVERTISING;
 #endif
     const char *ble = b.state != MUSE_BLE_OFF ? LV_SYMBOL_BLUETOOTH : "";
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     /* A provisioning connection by itself cannot carry voice. */
     ble = "";
     if (strcmp(wifi, "BT") == 0) s_idle_name = "Ready";
@@ -4655,7 +4655,7 @@ static void update_status(muse_mode_t mode, float now)
     }
 #endif
 #if CONFIG_MUSE_S3_CONVERSATION
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (muse_voice_phone_held() || (muse_voice_ptt_call() && mode == MUSE_MODE_LISTENING))
         name = "Release to send";
     else if (muse_voice_ptt_call() && mode == MUSE_MODE_SPEAKING)

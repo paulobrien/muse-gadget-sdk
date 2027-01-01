@@ -10,7 +10,7 @@
  * in units of 5/8 of a reference pixel. The two surfaces of the lens move independently. */
 enum { GLASS_ROWS = 233, GLASS_INSET = 5, GLASS_DEPTH = 28, GLASS_ROUND_DEPTH = 21,
        GLASS_ANGLES = 1024, GLASS_WAVE = 204, GLASS_HALF = 15,
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE && !CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
        GLASS_PIXELS = 8448    /* 8236 samples at 368 x 448 */
 #else
        GLASS_PIXELS = 11200

@@ -928,9 +928,9 @@ if MUSE_REALTIME_VOICE
         bool "Muse says hello when a call starts"
         default n
 
-    config MUSE_SQUARE_BT_VOICE
-        bool "Wi-Fi conversation with Bluetooth voice fallback on S3-18"
-        depends on MUSE_BOARD_WAVESHARE_S3_18 && MUSE_GADGET_BLE_AUDIO && MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
+    config MUSE_AMOLED_BT_VOICE
+        bool "Wi-Fi conversation with Bluetooth voice fallback on S3-18 and S3-175C"
+        depends on (MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175C) && MUSE_GADGET_BLE_AUDIO && MUSE_GADGET_BLE_ROUTE_WIFI_FIRST
         depends on MUSE_GADGET_BLE_LIVE_CALL
         depends on MUSE_GADGET_KEEP_WIFI_OWNER && !MUSE_GADGET_BLE_QUEUE && !MUSE_GADGET_BLE_SMP
         depends on MUSE_REALTIME_VOICE && MUSE_ENHANCED_UI && MUSE_AVATAR_ANIMATIONS
@@ -941,7 +941,7 @@ if MUSE_REALTIME_VOICE
 
     config MUSE_S3_CONVERSATION
         bool
-        default y if MUSE_ENHANCED_UI && MUSE_AVATAR_ANIMATIONS && MUSE_TAP_TO_INTERRUPT && (!MUSE_GADGET_BLE_AUDIO || MUSE_SQUARE_BT_VOICE)
+        default y if MUSE_ENHANCED_UI && MUSE_AVATAR_ANIMATIONS && MUSE_TAP_TO_INTERRUPT && (!MUSE_GADGET_BLE_AUDIO || MUSE_AMOLED_BT_VOICE)
 
     config MUSE_COMMUNITY_OTA
         bool "Manually install signed community Wi-Fi releases"
@@ -960,11 +960,11 @@ if MUSE_REALTIME_VOICE
 
     config MUSE_LONG_NOTES
         bool
-        default y if MUSE_S3_CONVERSATION && MUSE_REALTIME_VOICE && (!MUSE_GADGET_BLE_AUDIO || MUSE_SQUARE_BT_VOICE) && (!MUSE_WAKEWORD_ENABLE || MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175C)
+        default y if MUSE_S3_CONVERSATION && MUSE_REALTIME_VOICE && (!MUSE_GADGET_BLE_AUDIO || MUSE_AMOLED_BT_VOICE) && (!MUSE_WAKEWORD_ENABLE || MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175C)
 
     config MUSE_TAP_TO_INTERRUPT
         bool "Tap the avatar to interrupt a hands-free reply"
-        depends on MUSE_ENHANCED_UI && (!MUSE_GADGET_BLE_AUDIO || MUSE_SQUARE_BT_VOICE)
+        depends on MUSE_ENHANCED_UI && (!MUSE_GADGET_BLE_AUDIO || MUSE_AMOLED_BT_VOICE)
         default n
         help
             While Muse is speaking, a short tap on the avatar interrupts

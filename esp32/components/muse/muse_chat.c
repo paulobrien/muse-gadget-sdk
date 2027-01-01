@@ -30,7 +30,7 @@ static muse_hatch_state_t s_result = MUSE_HATCH_UNTESTED;
 static char s_detail[48];
 static char s_vm_id[64];
 
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 static bool s_direct_failed;
 
 bool muse_hatch_direct_failed(void)
@@ -45,7 +45,7 @@ bool muse_hatch_direct_failed(void)
 void muse_hatch_report(muse_hatch_state_t state, const char *detail)
 {
     portENTER_CRITICAL(&s_lock);
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     /* A clean idle close is UNTESTED and can reconnect on the next press.
      * During a retry, keep the phone available until direct voice recovers. */
     if (state != MUSE_HATCH_TESTING) s_direct_failed = state == MUSE_HATCH_UNREACHABLE;

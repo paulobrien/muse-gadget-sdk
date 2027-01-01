@@ -189,7 +189,7 @@ static bool permitted(void)
     if (s_invalid) return false;
 #endif
     if (!mode) return false;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     /* Do not let phone playback (including a spoken wake phrase) trigger Wi-Fi. */
     if (muse_voice_phone_busy()) return false;
 #endif
@@ -636,7 +636,7 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
     s_tap = xStreamBufferCreateWithCaps(TAP_CHUNKS * ITEM_BYTES, ITEM_BYTES, MUSE_BIG_CAPS);
     s_hist_slots = heap_caps_malloc(MUSE_WAKEWORD_BACKLOG_CHUNKS * sizeof(*s_hist_slots), MUSE_BIG_CAPS);
     int16_t *pre_storage = heap_caps_malloc(PRE_FRAMES * sizeof(int16_t), MUSE_BIG_CAPS);
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     /* Snapshot straight into the same one-shot seed formerly filled by memcpy. */
     s_snap = muse_voice_seed_storage(PRE_FRAMES);
 #else
@@ -662,7 +662,7 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
         free(s_hist_slots);
         s_hist_slots = NULL;
         free(pre_storage);
-#if !CONFIG_MUSE_SQUARE_BT_VOICE
+#if !CONFIG_MUSE_AMOLED_BT_VOICE
         free(s_snap);
 #endif
         s_snap = NULL;
@@ -704,7 +704,7 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
         s_hist_slots = NULL;
         free(pre_storage);
         muse_ww_ring_init(&s_pre, NULL, 0);
-#if !CONFIG_MUSE_SQUARE_BT_VOICE
+#if !CONFIG_MUSE_AMOLED_BT_VOICE
         free(s_snap);
 #endif
         s_snap = NULL;

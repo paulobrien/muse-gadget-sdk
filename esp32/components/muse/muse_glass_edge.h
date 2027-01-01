@@ -12,7 +12,7 @@ typedef struct { int x,y,w,h,at; } glass_window_t;
 #endif
 #if defined(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C) && CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
 enum { EDGE_WINDOWS=40, EDGE_PIXELS=42000 };
-#elif CONFIG_MUSE_SQUARE_BT_VOICE
+#elif CONFIG_MUSE_AMOLED_BT_VOICE
 enum { EDGE_WINDOWS=10, EDGE_PIXELS=44032 }; /* 8 windows, 43936 pixels */
 #else
 enum { EDGE_WINDOWS=40, EDGE_PIXELS=60000 };

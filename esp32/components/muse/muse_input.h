@@ -51,7 +51,7 @@ typedef enum {
 typedef struct {
     muse_ptt_t type;
     bool wake;   /* a press that woke the screen: a tap only wakes */
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     bool physical;   /* physical Talk key, never screen, wake word or bench */
 #endif
     uint32_t epoch;   /* a dropped call edge invalidates this and all older gestures */

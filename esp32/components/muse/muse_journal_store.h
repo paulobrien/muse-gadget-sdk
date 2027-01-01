@@ -7,7 +7,7 @@
 #ifdef ESP_PLATFORM
 #include "sdkconfig.h"
 #endif
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 void journal_directory_forget(void);
 #endif
 

@@ -751,7 +751,7 @@ void mg_glue_start(void) {
         .mic_gain = mic_gain,
         .attention = attention,
         .speaker_write = speaker_write,
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
         .voice_enabled = muse_settings_bt_voice,
 #endif
         .speaker_depth_us = speaker_depth_us,

@@ -135,7 +135,7 @@ typedef struct {
 } bssid_cache_entry_t;
 
 /* Task-only scan results. Keep the radio buffers and locks in internal RAM. */
-#if defined(ESP_PLATFORM) && CONFIG_MUSE_SQUARE_BT_VOICE
+#if defined(ESP_PLATFORM) && CONFIG_MUSE_AMOLED_BT_VOICE
 #include "esp_attr.h"
 #define SCAN_RESULTS_ATTR EXT_RAM_BSS_ATTR
 #else

@@ -143,7 +143,7 @@
 #if CONFIG_MUSE_GADGET_BLE_OPUS
 #include "mg_opus_bench.h"   /* >opus.bench */
 #endif
-#if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL || CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_GADGET_BLE_VIDEO || CONFIG_MUSE_GADGET_BLE_LIVE_CALL || CONFIG_MUSE_AMOLED_BT_VOICE
 #include "mg_ble.h"
 #endif
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
@@ -520,7 +520,7 @@ static volatile bool s_nap_now;   /* ">nap": asleep, as if on battery, nap witho
  * muse_wheel.h): its own time, so the hold threshold counts from the press.
  * Input task only; 0: now. */
 static int64_t s_post_at_us;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 static _Thread_local bool s_physical_talk;
 #endif
 
@@ -528,7 +528,7 @@ static void post(muse_ptt_t type, bool wake)
 {
     muse_input_event_t ev = { .type = type, .wake = wake, .epoch = muse_input_call_epoch(),
                               .at_us = s_post_at_us ? s_post_at_us : esp_timer_get_time() };
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     ev.physical = type == MUSE_PTT_DOWN && s_physical_talk;
 #endif
     if (type == MUSE_PTT_DOWN) {
@@ -2173,7 +2173,7 @@ static void input_task(void *arg)
             touch = pad_and_screen_talk(pad, touch);
         }
 #endif
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
         bool physical = (ev & MUSE_BTN_TALK_PRESS) && !(touch & MUSE_BTN_TALK_PRESS);
 #endif
         ev = key_and_screen_talk(ev, touch);
@@ -2272,11 +2272,11 @@ static void input_task(void *arg)
 #if !CONFIG_MUSE_UI_FREEINK
             s_post_at_us = s_capacitive_press_at_us;   /* a pad's held press: its contact start, as the wheel's */
 #endif
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
             s_physical_talk = physical;
 #endif
             talk_button(ev);
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
             s_physical_talk = false;
 #endif
             s_post_at_us = 0;
@@ -3277,7 +3277,7 @@ static bool console_command(char *line, bool whole)
         return true;
     }
 #endif
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (!strcmp(line, "voice.route")) {
         /* Read the same indicator as the face, without simulating a press. */
         printf("@route {\"transport\":\"%s\",\"voice\":%d,\"phone\":%d,\"ptt\":%d,"

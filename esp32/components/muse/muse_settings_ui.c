@@ -2053,7 +2053,7 @@ static void tick_hatch(void)
 
 /* ---------- Bluetooth ---------- */
 
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 static void on_bt_voice(lv_event_t *e)
 {
     lv_obj_t *sw = lv_event_get_target(e);
@@ -2080,13 +2080,13 @@ static void build_ble_page(lv_obj_t *tile)
     lv_obj_t *list;
     s_ble = page(tile, "Bluetooth", true, &list);
     s_link_reset_armed_us = 0;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     switch_row(list, "Bluetooth voice", muse_settings_bt_voice(), on_bt_voice);
     note(list, "Hold Talk to use Wi-Fi first. When unavailable, a paired phone running Muse can answer over Bluetooth. Notes and updates still need Wi-Fi.");
 #endif
     s_ble_sw = switch_row(list, "Phone setup", muse_settings_ble_on(), on_ble_sw);
     s_ble_status = note(list, "");
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     note(list, "Only pair again if needed. Replacing the device can erase notes and settings. Send saved notes first.");
 #endif
     /* Reset the Muse app pairing on the device, two taps within 3 s. */

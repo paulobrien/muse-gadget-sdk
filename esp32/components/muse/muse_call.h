@@ -101,7 +101,7 @@ const char *muse_call_phase_name(muse_call_phase_t phase);
 const char *muse_call_step_name(muse_call_phase_t phase, bool app_ready);
 /* A client that can take a call is connected. */
 bool muse_call_available(void);
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 muse_call_phase_t muse_call_last_phase(void);
 #endif
 /* The board can show a Live call at all (PSRAM for its picture, controls and

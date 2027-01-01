@@ -3,7 +3,7 @@
 #if CONFIG_MUSE_COMMUNITY_OTA
 #if !CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT || !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE || \
     !CONFIG_HOMEHUB_OTA_ENABLED || CONFIG_HOMEHUB_OTA_BOOT || \
-    (CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_SQUARE_BT_VOICE) || CONFIG_MUSE_GADGET_BLE_SMP
+    (CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_AMOLED_BT_VOICE) || CONFIG_MUSE_GADGET_BLE_SMP
 #error "Community releases require signed, rollback-capable Wi-Fi updates in the running app"
 #endif
 #include "community_ota.h"
@@ -74,7 +74,7 @@ static muse_update_state_t preflight(bool install)
     if (install && !muse_state_power().usb) return UPDATE_POWER;
     if (!muse_wifi_connected() || muse_link_state() != MUSE_LINK_ONLINE) return UPDATE_NETWORK;
     if (muse_voice_in_call() || muse_state_mode(NULL) != MUSE_MODE_IDLE || muse_state_asleep()) return UPDATE_BUSY;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (muse_voice_phone_busy()) return UPDATE_BUSY;
 #endif
 #if CONFIG_MUSE_LONG_NOTES

@@ -55,7 +55,7 @@ static uint8_t s_source[32],s_binding[32];
 static bool s_bound;
 static unsigned s_epoch=1;
 static frame_t *s_frame;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 /* Only frames with zero readers may enter this single-entry recycle slot. */
 static frame_t *s_spare;
 static bool s_recycle;
@@ -125,7 +125,7 @@ static void release_frame(const muse_avatar_image_t *view) {
     frame_t *f=(frame_t *)view;
     portENTER_CRITICAL(&s_guard);
     bool last=--f->refs==0;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if(last && s_recycle && f->epoch==s_epoch && !s_spare) {
         s_spare=f;
         last=false;
@@ -305,7 +305,7 @@ static void fade_movie_edges(uint16_t *pixels,int w,int h) {
 static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch,uint8_t *scratch) {
     if(!pic->y || !pic->u || !pic->v || pic->w!=w || pic->h!=h || pic->y_stride<w || pic->c_stride<w/2) return NULL;
     frame_t *f=NULL;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     portENTER_CRITICAL(&s_guard);
     s_recycle=true;
     f=s_spare;
@@ -490,7 +490,7 @@ static void run(void *arg) {
     }
     /* Long hidden/voice/sleep pauses release decoding resources but retain one
      * bounded RGB frame to bridge the next decoder warm-up. */
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     portENTER_CRITICAL(&s_guard);
     s_recycle=false;
     frame_t *spare=s_spare;

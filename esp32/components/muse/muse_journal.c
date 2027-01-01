@@ -62,7 +62,7 @@ bool muse_journal_pending(void) { return atomic_load(&job) != 0; }
 void muse_journal_leave(void) { atomic_store(&stop, true); }
 void muse_journal_forget(void)
 {
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     journal_directory_forget();
 #endif
     atomic_store(&forgotten, true);

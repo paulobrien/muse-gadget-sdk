@@ -110,7 +110,7 @@ static bool session(nvs_handle_t h, char out[37], bool create)
     return true;
 }
 
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
 #include <stdatomic.h>
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
@@ -141,7 +141,7 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
     /* Slot zero is the original clip. Sector headers already carry both
      * recording ID and logical index. Rebuild the map without moving data
      * or trusting an unauthenticated page for playback or erasure. */
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     unsigned epoch = atomic_load(&directory_epoch);
     bool browse = action == J_CHECK || action == J_NEXT;
     bool hit = browse && directory.valid && directory.epoch == epoch;
@@ -181,7 +181,7 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
     s->meta = s->slots[slot];
     snprintf(s->key_name, sizeof(s->key_name), "clip%u", slot);
     if (!slot) s->key_name[4] = 0;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     for (unsigned k = 0; k < J_SLOTS; ++k) {
         const meta_t *m = &s->slots[k];
         if ((m->magic && !m->frames) || m->pending) browse = false;
@@ -193,7 +193,7 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
 #endif
     unsigned expected[J_SLOTS] = {0};
     for (unsigned i = 0; i < J_SECTORS; ++i) {
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
         if (hit) {
             if (!directory.owner[i]) ++s->free_count;
             else if (directory.owner[i] == slot + 1) s->pages[s->next++] = i;
@@ -208,12 +208,12 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
         while (k < J_SLOTS && (!s->slots[k].magic || s->slots[k].name != p->name)) ++k;
         if (p->magic != MAGIC || k == J_SLOTS) return "Queue in use. Keep BLE clips.";
         if (p->index != expected[k]++) return "Queue needs recovery";
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
         directory.owner[i] = k + 1;
 #endif
         if (k == slot) s->pages[s->next++] = i;
     }
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     directory.epoch = epoch;
     directory.valid = browse;
 #endif
@@ -259,7 +259,7 @@ static const char *scan(store_t *s, journal_store_t *j, nvs_handle_t h, unsigned
 static const char *operate(store_t *s, journal_store_t *j, journal_op_t op, unsigned arg, nvs_handle_t h)
 {
     meta_t *m = &s->meta;
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (op == STORE_CHECK) {
         const char *error = scan(s, j, h, arg);
         if (error) directory.valid = false;

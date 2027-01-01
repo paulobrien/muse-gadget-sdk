@@ -1342,7 +1342,7 @@ static bool ensure_connected(void)
         break;
     }
     ESP_LOGW(TAG, "connect failed: %s", err);
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     /* An on-demand connect after an idle close has no scheduled retry.
      * Re-arm the existing backoff so a ready phone cannot mask recovery. */
     if (s_auto_next_us == INT64_MAX) s_auto_next_us = now_us() + s_auto_backoff_us;
@@ -2011,12 +2011,12 @@ static size_t whole_chars(const char *s, size_t n)
 
 /* The session task writes. Keep published addresses stable for the display
  * and reuse only as many slots as have actually been occupied. */
-#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_AMOLED_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
 static std::atomic<char *> s_reply_slots[MAX_MSGS]{};
 #endif
 static char *message_text(int i)
 {
-#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_AMOLED_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
     return s_reply_slots[i].load();
 #else
     return s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
@@ -2027,7 +2027,7 @@ static void append_visible(msg_t &m, const char *text, size_t add)
 {
     const int slot = (int)(&m - s_turn.msgs);
     char *full = message_text(slot);
-#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_AMOLED_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
     if (!full && !m.len && add) {
         full = static_cast<char *>(heap_caps_malloc(TEXT_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (full) {
@@ -3448,7 +3448,7 @@ static void drop_connection(const char *why)
         muse_hatch_report(MUSE_HATCH_UNREACHABLE, device_auth_error(device));
         return;
     }
-#if CONFIG_MUSE_SQUARE_BT_VOICE
+#if CONFIG_MUSE_AMOLED_BT_VOICE
     if (muse_wifi_connected()) {
         muse_hatch_report(MUSE_HATCH_UNREACHABLE, "Connection lost");
         return;
@@ -3872,7 +3872,7 @@ extern "C" void muse_hatch_start(void)
     s_turn.chunk = static_cast<uint8_t *>(psram_alloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
     s_turn.mp3 = static_cast<uint8_t *>(psram_alloc(MP3_BUF));
     s_turn.note = VOICE_NOTE ? static_cast<uint8_t *>(psram_alloc(NOTE_PART_BYTES)) : nullptr;
-#if CONFIG_MUSE_SQUARE_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_AMOLED_BT_VOICE && CONFIG_MUSE_LATEST_REPLY
     /* Allocated one message at a time in append_visible. */
 #elif CONFIG_MUSE_LATEST_REPLY
     s_turn.texts = static_cast<char *>(heap_caps_malloc(MAX_MSGS * TEXT_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
