@@ -351,26 +351,74 @@ bool muse_avatar_motion_yield(bool yield) {
 }
 bool muse_avatar_motion_playing(void) { return atomic_load(&s_running); }
 
+/* Worker only. At a normal pause keep the last frame. Under pressure
+ * detach it too, without recycling it or invalidating a display reader. */
+static bool release_cached_frames(bool drop_picture) {
+    frame_t *picture=NULL,*spare=NULL;
+    portENTER_CRITICAL(&s_guard);
+#if CONFIG_MUSE_AMOLED_BT_VOICE
+    s_recycle=false;
+    spare=s_spare;
+    s_spare=NULL;
+#endif
+    if(drop_picture) {picture=s_frame;s_frame=NULL;}
+    portEXIT_CRITICAL(&s_guard);
+    bool had=picture || spare;
+    if(spare) {
+        heap_caps_free((void *)spare->view.data.pixels);
+        heap_caps_free(spare);
+    }
+    if(picture) {
+        /* We still own the publication reference. Give the current refresh
+         * time to finish, but never stall the worker waiting for a reader. */
+        for(unsigned i=0;i<pdMS_TO_TICKS(100) && !atomic_load(&s_yields);i++) {
+            portENTER_CRITICAL(&s_guard);
+            bool pinned=picture->refs>1;
+            portEXIT_CRITICAL(&s_guard);
+            if(!pinned)break;
+            vTaskDelay(1);
+        }
+        release_frame(&picture->view);
+    }
+    return had;
+}
+
+/* The decoder and workspace have already been freed. A validated pack
+ * that fit at cold start may now be crowded out by the retained picture.
+ * Only retry an allocation failure, never a bad binding or corrupt pack. */
+static uint8_t *load_worker_pack(const uint8_t source[32],const uint8_t binding[32],
+                                 unsigned epoch,muse_avatar_pack_t *pack) {
+    bool low=false;
+    uint8_t *bytes=load_pack(source,binding,pack,&low);
+    if(!bytes && low && release_cached_frames(true) && current(epoch) && !atomic_load(&s_yields)) {
+        low=false;
+        bytes=load_pack(source,binding,pack,&low);
+    }
+    if(!bytes && !low && current(epoch))atomic_store(&s_failed,true);
+    return bytes;
+}
+
 static void run(void *arg) {
     (void)arg;
     uint8_t source[32],binding[32];unsigned epoch=0;
     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
     int64_t due=0,paused_since=0,last_pub=0,voice_next=0;
-    bool idle_stop=false;
+    bool idle_stop=false,reload=false;
     int resident=-1;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
         if(!bound || !atomic_load(&s_enabled) || !muse_avatar_personal_allowed()) break;
         if(atomic_load(&s_yields)) { epoch=wanted_epoch; idle_stop=true; break; }
-        if(wanted_epoch!=epoch || (resident>=0 && atomic_load(&s_want)!=resident)) {
+        if(wanted_epoch!=epoch || reload) {
+            reload=false;
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
             heap_caps_free(scratch);scratch=NULL;
             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
             resident=-1;
-            bool low_memory=false;
-            bytes=load_pack(source,binding,&pack,&low_memory);
-            if(!bytes) {if(!low_memory)atomic_store(&s_failed,true);break;}
+            bytes=load_worker_pack(source,binding,epoch,&pack);
+            if(!bytes)break;
+            if(!current(epoch) || atomic_load(&s_yields))continue;
             atomic_store(&s_coverage,pack.coverage);atomic_store(&s_loaded,(unsigned)pack.size);
         }
         int want=atomic_load(&s_want);
@@ -407,9 +455,12 @@ static void run(void *arg) {
             size_t need=RESERVE+decoder_bytes(pack.width,pack.height)-(scratch?workspace:0);
             /* Keep the validated clip across loops on memory-constrained boards.
              * Reload and validate the full pack only on a change of pose. */
-            if(resident>=0 && resident!=want) continue;
-            if(resident<0 && pack.size>pack.clip[want].bytes &&
-               heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<need+192*1024) {
+            if(resident>=0 && resident!=want) {reload=true;continue;}
+            if(heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN)break;
+            size_t available=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+            /* Shrink in place only if it can actually admit this decoder.
+             * A full pack that fits avoids another flash read at the next pose. */
+            if(resident<0 && available<need && need-available<=pack.size-pack.clip[want].bytes) {
                 muse_avatar_clip_t *selected=&pack.clip[want];
                 memmove(bytes,bytes+selected->offset,selected->bytes);
                 uint8_t *smaller=heap_caps_realloc(bytes,selected->bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -490,17 +541,7 @@ static void run(void *arg) {
     }
     /* Long hidden/voice/sleep pauses release decoding resources but retain one
      * bounded RGB frame to bridge the next decoder warm-up. */
-#if CONFIG_MUSE_AMOLED_BT_VOICE
-    portENTER_CRITICAL(&s_guard);
-    s_recycle=false;
-    frame_t *spare=s_spare;
-    s_spare=NULL;
-    portEXIT_CRITICAL(&s_guard);
-    if(spare) {
-        heap_caps_free((void *)spare->view.data.pixels);
-        heap_caps_free(spare);
-    }
-#endif
+    release_cached_frames(false);
     bool retained=current(epoch);
     if(!retained)publish(NULL);
     muse_vdec_close(dec);heap_caps_free(bytes);heap_caps_free(scratch);

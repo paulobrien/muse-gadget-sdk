@@ -49,6 +49,7 @@ typedef struct {muse_mode_t mode;float t,mode_t,level,happy,working;} muse_pose_
 muse_mode_t muse_state_mode(float *time);
 bool muse_state_asleep(void);
 bool muse_voice_in_call(void);
+static inline bool muse_voice_animating(void) {return muse_voice_in_call();}
 int64_t esp_timer_get_time(void);
 void *heap_caps_malloc(size_t bytes,unsigned caps);
 void *heap_caps_calloc(size_t count,size_t bytes,unsigned caps);
@@ -73,7 +74,9 @@ HARNESS = r'''
 #include "motion.c"
 static int64_t clock_us=1000000,decode_cost=20000,starts[64],pause_start;
 static int scenario,phase,pause_ticks,allocations,opens,closes,decoded;
-static unsigned frozen_revision;
+static unsigned frozen_revision,loads;
+static bool pressure,blocked;
+static const muse_avatar_image_t *reader;
 static muse_avatar_source_t selected=MUSE_AVATAR_PERSONAL;
 static muse_mode_t mode=MUSE_MODE_IDLE;
 static void (*queued)(void *);
@@ -86,7 +89,7 @@ int64_t esp_timer_get_time(void) {return clock_us;}
 muse_avatar_source_t muse_avatar_source(void) {return selected;}
 bool muse_avatar_personal_allowed(void) {return selected==MUSE_AVATAR_PERSONAL;}
 void muse_avatar_release(const muse_avatar_image_t *image) {assert(image && image->release);image->release(image);}
-bool muse_avatar_files_mount(void) {return true;}
+bool muse_avatar_files_mount(void) {loads++;return true;}
 bool muse_avatar_files_space(size_t bytes) {(void)bytes;return true;}
 void *heap_caps_malloc(size_t bytes,unsigned caps) {(void)caps;void *p=malloc(bytes);if(p)allocations++;if(scenario==6 && bytes==240*240*2)clock_us+=100000;return p;}
 void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {(void)caps;void *p=calloc(n,bytes);if(p)allocations++;return p;}
@@ -97,6 +100,12 @@ static size_t wake_sram=54*1024;
 size_t heap_caps_get_free_size(unsigned caps) {
     if(CONFIG_MUSE_ENHANCED_UI && scenario==9 && (caps&MALLOC_CAP_INTERNAL))
         return wake_sram;
+    if(pressure && !(caps&MALLOC_CAP_INTERNAL)) {
+        /* At first only a single clip fits. On the pose change the old picture
+         * and any recycle slot prevent even the file from fitting. */
+        if(!phase && atomic_load(&s_loaded) && !shrunk)return RESERVE+decoder_bytes(240,240)-1;
+        if(phase && !atomic_load(&s_loaded) && (allocations || blocked))return RESERVE;
+    }
     return scenario==4 && phase==1?32*1024:scenario==9?1100*1024:64*1024*1024;
 }
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task);}
@@ -117,6 +126,10 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t 
 }
 void vTaskDelay(TickType_t ticks) {
     clock_us+=(int64_t)ticks*1000;
+    if(reader && !s_frame) {
+        assert(reader->revision==frozen_revision && reader->data.pixels[0]);
+        if(!blocked) {muse_avatar_release(reader);reader=NULL;}
+    }
     if(scenario>=10) {
         assert(clock_us<5000000);
         atomic_store(&s_last_ui,clock_us);
@@ -128,6 +141,7 @@ void vTaskDelay(TickType_t ticks) {
     if(!phase && atomic_load(&s_frames)==3) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
         if(scenario==3 || scenario==7)mode=MUSE_MODE_SPEAKING;
+        if(pressure)reader=muse_avatar_motion_acquire();
         if(scenario==4 || scenario==9)atomic_store(&s_want,MUSE_CLIP_WORKING);
         if(scenario==5)atomic_store(&s_installing,true);
     }
@@ -148,6 +162,9 @@ static void start_worker(void) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);scenario=atoi(argv[1]);if(scenario==2)decode_cost=70000;
+    pressure=scenario==15 || scenario==16;
+    blocked=scenario==16;
+    if(pressure)scenario=9;
 #if CONFIG_MUSE_ENHANCED_UI
     assert(call_fps()==8 && !muse_avatar_motion_set_call_fps(9));
     if(scenario==7)assert(muse_avatar_motion_set_call_fps(0));
@@ -186,8 +203,16 @@ int main(int argc,char **argv) {
     if(scenario==7) {assert(opens==1 && decoded==6 && !s_frame && !allocations);}
     /* Still shows pictures, every other one here, instead of skipping them all. */
     if(scenario==8) {assert(atomic_load(&s_frames)>=6 && atomic_load(&s_skipped)>0 && decoded<20 && !allocations);}
-    /* Tight PSRAM fits a single clip. Switch from idle to working without using stale offsets. */
-    if(scenario==9) {assert(shrunk==2 && opens==2 && atomic_load(&s_frames)>=6 && !atomic_load(&s_failed) && !allocations);}
+    if(scenario==9) {
+        /* No reload if the full pack fits. Otherwise retry exactly once,
+         * never reclaim a reader's pixels and never blacklist a good pack. */
+        assert(!atomic_load(&s_failed) && loads==(pressure?3u:1u) && shrunk==(pressure?1u:0u));
+        if(blocked) {
+            assert(reader && opens==1 && !s_frame && atomic_load(&s_retry_after)>clock_us);
+            muse_avatar_release(reader);
+        } else assert(!reader && opens==2 && atomic_load(&s_frames)>=6);
+        assert(!allocations);
+    }
     if(scenario==4) {
         assert(s_frame && atomic_load(&s_retry_after)>clock_us && decoded==3);
         muse_avatar_motion_enable(false);assert(!s_frame && !allocations);
@@ -289,12 +314,14 @@ class AvatarMotionRuntime(unittest.TestCase):
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             (stage / 'pack.dat').write_bytes(bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8}))
             exe = str(stage / 'motion')
-            for enhanced in (0, 1):
-                subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', f'-DCONFIG_MUSE_ENHANCED_UI={enhanced}', '-D_POSIX_C_SOURCE=200809L',
+            for enhanced,bt in ((0,0),(1,0),(1,1)):
+                subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11',
+                    f'-DCONFIG_MUSE_AMOLED_BT_VOICE={bt}', f'-DCONFIG_MUSE_ENHANCED_UI={enhanced}', '-D_POSIX_C_SOURCE=200809L',
                     '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                     *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-                for scenario in range(15 if enhanced else 10):
-                    with self.subTest(scenario=scenario,enhanced=enhanced):
+                cases = [9] if bt else list(range(15 if enhanced else 10))
+                for scenario in cases + [15,16]:
+                    with self.subTest(scenario=scenario,enhanced=enhanced,bt=bt):
                         subprocess.run([exe, str(scenario)], check=True, timeout=10,
                             env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 
