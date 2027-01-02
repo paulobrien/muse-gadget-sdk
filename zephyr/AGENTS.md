@@ -2138,9 +2138,12 @@ revoke. `>keyauth=0|1` changes get_device_info's device_key_auth.
 
 For unattended setup tests the console takes the ESP32 console's line
 `>pair.confirm`: in a bench build the button's setup press
-(`mg_setup_button()`, on the app work queue), never push-to-talk, answered
-`@pair.confirm confirmed` or `@pair.confirm none` when nothing waits, and
-`@pair.pending` goes out when a confirmation starts waiting; a release
+(`mg_setup_bench_press()`, on the app work queue) never starts push-to-talk.
+The console answers `@pair.confirm confirmed` when the prompt was answered,
+`@pair.confirm consumed` when the pairing took the press without confirming,
+or `@pair.confirm none` when nothing waits. A new handshake can consume a
+press before its prompt is ready. The tool can then try again.
+`@pair.pending` goes out when a confirmation starts waiting. A release
 build answers `@pair.confirm disabled`, as the ESP32 does. `../esp32/tools/mg_confirm.py PORT` answers it
 while the Muse app or `mg_ble_client.py setup` drives the other side, or
 `mg_ble_client.py setup --confirm-serial PORT` does both (`esp32/AGENTS.md`,

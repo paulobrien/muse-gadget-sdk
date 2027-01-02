@@ -1007,6 +1007,19 @@ bool mg_setup_button(bool real)
 	return mg_setup_button_at(real, true);
 }
 
+const char *mg_setup_bench_press(void)
+{
+	bool pending = mg_setup_confirm_pending();
+
+	if (!mg_setup_button(false)) {
+		return "none";
+	}
+	/* Taken: it confirmed (or dismissed) the prompt that waited, or the
+	 * prompt took it and confirmed nothing, a takeover's hello still being
+	 * answered, so the tool presses again. */
+	return pending && !mg_setup_confirm_pending() ? "confirmed" : "consumed";
+}
+
 /* The back gesture (a board with one): the prompt closes ("Not now"; it
  * ends as the phone giving up does), and a hello on its connection within
  * 10 s of it shows nothing on a set-up release build (mg_resetup_policy.h). */

@@ -1891,6 +1891,33 @@ static void test_press_before_prompt_never_confirms(void)
 	host_setup_mode = true;
 }
 
+/* The bench's press (>pair.confirm, mg_setup_bench_press()) while a
+ * takeover's hello is answered: the prompt takes it and it confirms
+ * nothing, so it answers "consumed" and the rig presses again until that
+ * hello's prompt is up; "none" only once nothing waits. */
+static void test_bench_press_during_takeover(void)
+{
+	uint8_t dpriv[32], dnonce[16];
+	size_t n;
+
+	printf("  the bench's press while a takeover's hello is answered: consumed\n");
+	fresh();
+	stop_at_prompt = true;
+	handshake(); /* the prompt shows */
+	memcpy(dpriv, V->device_priv, 32);
+	mg_b64url_decode(V->device_nonce, strlen(V->device_nonce), dnonce, 16, &n);
+	mg_setup_test_set_ephemeral(dpriv, dnonce);
+	app_ctr = dev_ctr = 0;
+	hello(); /* takes it over */
+	CHECK(next_msg() != NULL); /* pairing_ready */
+	CHECK(host_pair_led && !mg_setup_confirm_pending());
+	CHECK_STR(mg_setup_bench_press(), "consumed");
+	CHECK(host_pair_led && no_more());
+	mg_setup_disconnected();
+	CHECK_STR(mg_setup_bench_press(), "none");
+	stop_at_prompt = false;
+}
+
 /* On a release build (this one) only the button confirms a setup or a
  * re-setup: an injected press is taken by the prompt (never a talk press)
  * and confirms nothing, set up or not, in setup mode or not; the button's
@@ -1909,6 +1936,8 @@ static void test_injected_press_never_confirms(void)
 		stop_at_prompt = false;
 		CHECK(mg_setup_confirm_pending() && host_pair_led);
 		CHECK(mg_setup_button(false)); /* taken: not a talk press */
+		CHECK(mg_setup_confirm_pending() && host_pair_led && no_more());
+		CHECK_STR(mg_setup_bench_press(), "consumed");
 		CHECK(mg_setup_confirm_pending() && host_pair_led && no_more());
 		CHECK(mg_setup_button(true));
 		CHECK(!host_pair_led && status_is(app_recv_enc(), "pairing_confirmed"));
@@ -2360,7 +2389,7 @@ HOST_MAIN(setup_all, test_provision
 #endif
 	  )
 #else
-HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
+HOST_MAIN(setup_all, test_bench_press_during_takeover, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
 	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
 #if defined(CONFIG_MG_VM_SESSION)
 	  test_reprovision_ends_session,

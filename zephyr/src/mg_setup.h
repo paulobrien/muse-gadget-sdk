@@ -88,6 +88,12 @@ void mg_setup_disconnected(void);
  * mg_setup_button() is a scripted confirm: after the prompt. */
 bool mg_setup_button_at(bool real, bool after_arm);
 bool mg_setup_button(bool real);
+/* The bench's press (the console's >pair.confirm, the Nordic UART's `pair
+ * confirm`), as mg_setup_button(false), and its answer: "confirmed" (the
+ * prompt that waited is answered), "consumed" (a pairing took the press but
+ * it answered nothing: a takeover's hello still runs, nothing armed yet) or
+ * "none" (nothing waits: not a talk press either). */
+const char *mg_setup_bench_press(void);
 /* The back gesture on a board that has one: the prompt closes. */
 void mg_setup_dismiss(void);
 /* Setup mode: the only time a set-up gadget whose only key

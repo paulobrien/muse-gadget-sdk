@@ -29,8 +29,9 @@
  * and line commands:
  *
  *   >pair.confirm   confirm a pending Muse Link setup as the button would,
- *                   answering "@pair.confirm confirmed" or "none" (never
- *                   push-to-talk; as on the ESP32's console); "@pair.pending"
+ *                   answering "@pair.confirm confirmed", "consumed" (the
+ *                   pairing took the press but did not confirm) or "none"
+ *                   (nothing waiting, never push-to-talk); "@pair.pending"
  *                   says one is waiting. Automation builds and bench mode
  *                   only: otherwise "@pair.confirm disabled"
  *   >bench=0|1      the bench switch (mic output without a proof) for this
@@ -197,9 +198,7 @@ static void confirm_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
 #if defined(CONFIG_MG_AUTOMATION) || defined(CONFIG_MG_BENCH_MODE)
-	bool confirmed = mg_setup_confirm_pending() && mg_setup_button(false);
-
-	printk("@pair.confirm %s\n", confirmed ? "confirmed" : "none");
+	printk("@pair.confirm %s\n", mg_setup_bench_press());
 #else
 	/* A release build is confirmed with the button alone, as on the
 	 * ESP32. */
