@@ -71,6 +71,12 @@ static int read_service(char config[CONFIG_BYTES]) {
     return config[64]==' '?ENABLED:config[64]==':'?PAUSED:UNSET;
 }
 
+// USB power is sufficient even once charging has finished. Respect bench sleep.
+bool avatar_cloud_background(void) {
+    return updates == ENABLED && muse_avatar_mode() == MUSE_AVATAR_PERSONAL &&
+           muse_state_power().usb && !muse_state_on_battery();
+}
+
 const char *muse_avatar_auto_updates(void) {
     switch(atomic_load(&updates)) {
     case ENABLED: return "On";
@@ -156,7 +162,8 @@ static bool stop(uintptr_t unused) {
     (void)unused;
     uint8_t a[32],b[32];
     muse_mode_t mode=muse_state_mode(NULL);
-    return muse_avatar_mode()!=MUSE_AVATAR_PERSONAL || updates!=ENABLED || generation!=atomic_load(&changes) || !noise_ctrl_is_connected() || muse_voice_in_call() ||
+    return (muse_state_asleep() && !avatar_cloud_background()) ||
+        muse_avatar_mode()!=MUSE_AVATAR_PERSONAL || updates!=ENABLED || generation!=atomic_load(&changes) || !noise_ctrl_is_connected() || muse_voice_in_call() ||
         mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_THINKING ||
         !avatar_sync_motion_keys(a,b) || memcmp(a,source,32) || memcmp(b,owner,32);
 }
@@ -336,7 +343,7 @@ static bool sync_pack(char *host,unsigned mask,unsigned cached) {
         if(status!=404 || pass || !missing)break;
         for(unsigned i=0;i<MUSE_AVATAR_CLIPS;i++) {
             if(!(missing&(1u<<i)))continue;
-            if(stop(0) || muse_state_asleep())goto done;
+            if(stop(0))goto done;
             clip_t *clip=heap_caps_calloc(1,sizeof(*clip),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!clip)goto done;
             /* Extra poses must not freeze a playing idle for a long download.

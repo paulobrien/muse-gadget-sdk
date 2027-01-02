@@ -469,7 +469,7 @@ class AvatarBudget(unittest.TestCase):
                  'const muse_avatar_image_t *muse_avatar_acquire(', 'void muse_avatar_release(',
                  'static void publish(', 'static image_t *new_image(', 'static bool busy_with_reserve(', 'static bool busy(',
                  'static bool cancelled(', 'static void *request_alloc(size_t n) {',
-                 'static bool request_stop(', 'static void request_yield(void) {')
+                 'static bool sync_paused(', 'static bool request_stop(', 'static void request_yield(void) {')
         functions = '\n'.join(function(source, name) for name in names)
         functions += '\n#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n' + function(source, 'static bool matte_image(') + '\n#endif\n'
         functions += '\n' + ops + '\n'.join(function(source, name) for name in (

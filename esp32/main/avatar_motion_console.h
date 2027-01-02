@@ -13,6 +13,7 @@
 #include "avatar_identity.h"
 #include <stdint.h>
 bool avatar_clip_source_key(const avatar_identity_t *id,uint8_t key[32]);
+bool avatar_cloud_background(void);
 void avatar_cloud_tick(void);
 void avatar_cloud_settings(bool recheck);
 bool avatar_cloud_console(const char *line);

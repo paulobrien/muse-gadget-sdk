@@ -476,6 +476,15 @@ static void end_refresh(void) {
 #endif
 }
 
+static bool sync_paused(void) {
+    if (!muse_state_asleep()) return false;
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+    return !avatar_cloud_background();
+#else
+    return true;
+#endif
+}
+
 /* A playing clip can itself hold the SRAM a due refresh needs. Pause only
  * after checking voice, display and DMA activity. Retain its frame so the
  * screen stays populated, and leave an interval between failed attempts. */
@@ -483,7 +492,7 @@ static bool begin_refresh(int64_t *next) {
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
     if (busy_with_reserve(0)) return false;
     if (busy() && !muse_avatar_motion_playing()) return false;
-    if (!muse_avatar_motion_yield(true) || busy() || muse_state_asleep()) {
+    if (!muse_avatar_motion_yield(true) || busy() || sync_paused()) {
         end_refresh();
         *next = esp_timer_get_time() + 30000000;
         return false;
@@ -518,7 +527,7 @@ static void *request_alloc(size_t n) {
                  (unsigned)free, (unsigned)AVATAR_RESERVE);
     return p;
 }
-static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || muse_state_asleep() || busy(); }
+static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || sync_paused() || busy(); }
 static void request_yield(void) { vTaskDelay(pdMS_TO_TICKS(20)); }
 /* Every avatar request goes to the VM's Gadget API, and its reply keeps its ETag. */
 static const avatar_request_ops_t s_ops = {noise_ctrl_req_open_gadget_api, noise_ctrl_req_cancel,
@@ -544,7 +553,7 @@ static uint8_t *fetch_webp(const char *path, const char *known, char etag[sizeof
     uint8_t *encoded = NULL;
     size_t total = 0, offset = 0;
     int64_t deadline = esp_timer_get_time() + 60000000;
-    while (!cancelled(generation) && !muse_state_asleep() && !busy() && esp_timer_get_time() < deadline) {
+    while (!cancelled(generation) && !sync_paused() && !busy() && esp_timer_get_time() < deadline) {
         size_t want = total && total - offset < chunk ? total - offset : chunk;
         char range[64]; snprintf(range, sizeof(range), "bytes=%u-%u", (unsigned)offset, (unsigned)(offset + want - 1));
         const char *headers[5];
@@ -1009,7 +1018,7 @@ static void worker_task(void *arg) {
             }
         }
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        if(s_have_binding && s_image && s_image->matte_pending && !muse_state_asleep() && !busy() &&
+        if(s_have_binding && s_image && s_image->matte_pending && !sync_paused() && !busy() &&
            esp_timer_get_time()>=next_matte) {
             bool done=retry_matte(generation);
             next_matte=esp_timer_get_time()+(int64_t)matte_retry*1000000;
@@ -1021,7 +1030,7 @@ static void worker_task(void *arg) {
         if (online && !connected) { next = 0; atomic_fetch_or(&s_jobs, JOB_BINDING); }
         connected = online;
         if (!s_have_binding) atomic_store(&s_status, "Waiting for Muse");
-        if (s_have_binding && online && !muse_state_asleep() &&
+        if (s_have_binding && online && !sync_paused() &&
             (esp_timer_get_time() >= next || (jobs & JOB_REFRESH)) && begin_refresh(&next)) {
             atomic_store(&s_status, "Updating");
             bool pending = false;
@@ -1035,7 +1044,7 @@ static void worker_task(void *arg) {
                 next_matte=0;matte_retry=1;
 #endif
             }
-            else if (wait && !cancelled(generation) && !muse_state_asleep() && !busy()) {
+            else if (wait && !cancelled(generation) && !sync_paused() && !busy()) {
                 /* The copy is being made: try again after its Retry-After. */
                 next = esp_timer_get_time() + (int64_t)wait * 1000000;
             } else {
@@ -1043,7 +1052,7 @@ static void worker_task(void *arg) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
                 if (s_reload) { s_reload = false; loaded = false; next_cache = 0; cache_wait = 1; }
 #endif
-                if (cancelled(generation) || muse_state_asleep() || busy()) next = 0;
+                if (cancelled(generation) || sync_paused() || busy()) next = 0;
                 else {
                     next = esp_timer_get_time() + (int64_t)(retry_s + esp_random() % 15) * 1000000;
                     retry_s = retry_s < 1800 ? retry_s * 2 : 3600;
@@ -1051,10 +1060,13 @@ static void worker_task(void *arg) {
             }
         }
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
-        if (loaded && s_have_binding && online && !muse_state_asleep() && !busy() && !cancelled(generation))
+        if (loaded && s_have_binding && online && !sync_paused() && !busy() && !cancelled(generation))
             avatar_cloud_tick();
 #endif
-        if (muse_state_asleep() && !atomic_load(&s_jobs)) muse_state_wait_awake(UINT32_MAX);
+        /* Recheck existing deadlines without waking the panel. Power changes
+         * nudge this wait, so sleeping on battery needs no periodic polling. */
+        if (muse_state_asleep() && !atomic_load(&s_jobs))
+            muse_state_wait_awake(sync_paused() ? UINT32_MAX : 10000);
         else vTaskDelay(pdMS_TO_TICKS(1000));
     }
     atomic_store(&s_worker_busy, false);
