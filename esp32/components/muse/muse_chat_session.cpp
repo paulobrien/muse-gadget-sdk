@@ -1236,7 +1236,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
 #endif
     int64_t t0 = now_us();
     if (network_proxy_tls_connect(s_host, strlen(s_host), NOISE_PORT, &cfg, c.tls) != 1) {
-        snprintf(err, err_cap, "Can't reach %s", s_host);
+        snprintf(err, err_cap, "Can't reach %.35s", s_host);   /* 48 bytes including prefix and NUL */
 #if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
         tls_resume_forget();   // never retry with a session that may be what failed
 #endif
