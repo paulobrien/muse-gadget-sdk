@@ -16,6 +16,8 @@
 /* A refresh holds the decoder off, retaining its last published frame. */
 bool muse_avatar_motion_playing(void);
 bool muse_avatar_motion_yield(bool yield);
+/* Call only while holding a successful yield for a full-screen app. */
+void muse_avatar_motion_drop_picture(void);
 /* UI asks for a clip each visible home frame. Missing rigs keep the personal
  * frame; pet/speech feedback is applied to it by the UI, never another avatar. */
 void muse_avatar_motion_wake(void);

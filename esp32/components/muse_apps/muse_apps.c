@@ -1587,9 +1587,11 @@ static void handle(req_t *r)
     case REQ_RUN_VM:
     case REQ_RUN_BYTES:
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
-        /* Park the face decoder before budgeting the app. Retain its last
-         * frame for failures. Balance the hold even on a timeout or a trap. */
-        muse_avatar_motion_yield(true);
+        /* A full-screen canvas needs the last decoded frame's RAM too.
+         * Keep the pack on flash. Balance the hold even after a timeout. */
+        if (muse_avatar_motion_yield(true)) {
+            muse_avatar_motion_drop_picture();
+        }
 #endif
         run(r);
 #if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS

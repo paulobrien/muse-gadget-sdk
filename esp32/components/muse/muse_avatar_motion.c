@@ -351,7 +351,8 @@ bool muse_avatar_motion_yield(bool yield) {
 }
 bool muse_avatar_motion_playing(void) { return atomic_load(&s_running); }
 
-/* Worker only. At a normal pause keep the last frame. Under pressure
+/* Worker, or app task with the worker parked. At a normal pause keep
+ * the last frame. Under pressure
  * detach it too, without recycling it or invalidating a display reader. */
 static bool release_cached_frames(bool drop_picture) {
     frame_t *picture=NULL,*spare=NULL;
@@ -371,7 +372,7 @@ static bool release_cached_frames(bool drop_picture) {
     if(picture) {
         /* We still own the publication reference. Give the current refresh
          * time to finish, but never stall the worker waiting for a reader. */
-        for(unsigned i=0;i<pdMS_TO_TICKS(100) && !atomic_load(&s_yields);i++) {
+        for(unsigned i=0;i<pdMS_TO_TICKS(100);i++) {
             portENTER_CRITICAL(&s_guard);
             bool pinned=picture->refs>1;
             portEXIT_CRITICAL(&s_guard);
@@ -381,6 +382,12 @@ static bool release_cached_frames(bool drop_picture) {
         release_frame(&picture->view);
     }
     return had;
+}
+
+void muse_avatar_motion_drop_picture(void) {
+    /* A counted hold blocks new workers. Readers of the detached frame still
+     * own their references, even if a panel refresh takes more than 100 ms. */
+    if(atomic_load(&s_yields) && !atomic_load(&s_running))release_cached_frames(true);
 }
 
 /* The decoder and workspace have already been freed. A validated pack

@@ -227,6 +227,16 @@ int main(int argc,char **argv) {
         } else {
             atomic_store(&s_want,MUSE_CLIP_WORKING); /* retained frame bridges a new clip's warm-up */
             held=muse_avatar_motion_acquire();assert(held);
+            phase=3;
+            muse_avatar_motion_drop_picture();assert(s_frame);  /* no hold */
+            assert(muse_avatar_motion_yield(true));
+            assert(muse_avatar_motion_yield(true));
+            muse_avatar_motion_drop_picture();
+            assert(!muse_avatar_motion_acquire() && allocations==2);  /* pinned by the display */
+            assert(held->revision==frozen_revision && held->data.pixels);
+            muse_avatar_motion_yield(false);
+            muse_pose_t pose={.mode=MUSE_MODE_IDLE};muse_avatar_motion_tick(&pose);assert(!queued);
+            muse_avatar_motion_yield(false);
             muse_avatar_motion_bind(NULL,NULL);assert(!muse_avatar_motion_acquire() && allocations==2);
             muse_avatar_release(held);assert(!allocations); /* pinned reader outlives invalidation */
         }
@@ -319,7 +329,7 @@ class AvatarMotionRuntime(unittest.TestCase):
                     f'-DCONFIG_MUSE_AMOLED_BT_VOICE={bt}', f'-DCONFIG_MUSE_ENHANCED_UI={enhanced}', '-D_POSIX_C_SOURCE=200809L',
                     '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                     *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-                cases = [9] if bt else list(range(15 if enhanced else 10))
+                cases = [1,9] if bt else list(range(15 if enhanced else 10))
                 for scenario in cases + [15,16]:
                     with self.subTest(scenario=scenario,enhanced=enhanced,bt=bt):
                         subprocess.run([exe, str(scenario)], check=True, timeout=10,

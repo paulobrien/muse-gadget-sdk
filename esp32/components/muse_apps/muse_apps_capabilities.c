@@ -151,6 +151,9 @@ cJSON *muse_apps_capabilities(void)
     int exit_hold = muse_app_view_exit_button();
     if (exit_hold) {
         JSON_REQUIRE(cJSON_AddStringToObject(board, "exit_hold", roles[exit_hold]));
+#if CONFIG_MUSE_AMOLED_BT_VOICE
+        JSON_REQUIRE(cJSON_AddStringToObject(board, "exit_press", "Power"));
+#endif
     } else if (muse_board && muse_board->app_touch_exit) {
         JSON_REQUIRE(cJSON_AddStringToObject(board, "exit_press", "Close"));
     }

@@ -292,6 +292,9 @@ unsigned muse_app_view_buttons_present(void)
     /* Both arrive as SECONDARY. An aux label naming the talk button (one
      * button doing both, as on the JC3248W535) isn't a second button. */
     const char *aux = muse_board->aux_button, *talk = muse_board->talk_button;
+#if CONFIG_MUSE_AMOLED_BT_VOICE
+    aux = NULL;   /* the sleep/power key belongs to the system */
+#endif
     if ((aux && !(talk && !strcmp(aux, talk))) || muse_board->speaker_button) {
         b |= 1u << MUSE_APP_BUTTON_SECONDARY;
     }
@@ -373,6 +376,22 @@ unsigned muse_app_view_buttons(unsigned ev)
     if (!atomic_load(&s_open) || muse_link_state() == MUSE_LINK_CONFIRM) {
         return ev;
     }
+#if CONFIG_MUSE_AMOLED_BT_VOICE
+    /* The second physical button is wired as AUX on these two boards.
+     * Reserve it for leaving the app, including a whole tap in one poll.
+     * A later lone release is ignored by the normal aux key handler. */
+    if (ev & MUSE_BTN_AUX_PRESS) {
+        ev &= ~(MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE);
+        if (muse_state_asleep()) {
+            muse_state_set_asleep(false);
+        } else {
+            muse_state_poke();
+            muse_app_view_power();
+        }
+        /* A previous recording still needs its release. */
+        return ev & ~MUSE_BTN_TALK_PRESS;
+    }
+#endif
     /* Buttons with a press and a release edge. */
     static const struct {
         unsigned press, release;
