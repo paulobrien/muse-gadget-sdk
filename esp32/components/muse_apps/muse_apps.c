@@ -624,6 +624,28 @@ static size_t budget_now(size_t also_free)
 
 /* The loaded app's budget (from its start, on_start included); with none,
  * what one started now would get. */
+#if CONFIG_MUSE_AMOLED_BT_VOICE
+/* The first sample can still include display buffers from the last home
+ * refresh. Once the opaque view owns the display, give that refresh time
+ * to drain if a full RGB565 canvas and two pages of runtime would not fit.
+ * Never wait under the LVGL or allocator lock. Only credit actual PSRAM
+ * already allocated to this app, never estimates for LVGL objects. */
+static size_t screen_budget(size_t initial, size_t allocated, size_t pixels)
+{
+    size_t target = pixels * sizeof(uint16_t) + 2u * 65536u;
+    if (initial >= target) {
+        return initial;
+    }
+    for (int i = 0; ; ++i) {
+        size_t measured = budget_now(allocated);
+        if (measured >= target || i == 15) {
+            return measured > initial ? measured : initial;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+#endif
+
 size_t muse_apps_mem_budget(void)
 {
     taskENTER_CRITICAL(&s_mux);
@@ -1456,6 +1478,17 @@ static void run(req_t *r)
         run_failed(r, covered, "no_display", "the screen isn't available");
         return;
     }
+#if CONFIG_MUSE_AMOLED_BT_VOICE
+    /* Native canvas space can use reclaimed RAM. The interpreter's original
+     * linear memory limit stays fixed for this instance. */
+    taskENTER_CRITICAL(&s_mux);
+    size_t allocated = s_mem.wamr + s_mem.fw;
+    taskEXIT_CRITICAL(&s_mux);
+    budget = screen_budget(budget, allocated, (size_t)muse_board->width * muse_board->height);
+    taskENTER_CRITICAL(&s_mux);
+    s_budget = budget;
+    taskEXIT_CRITICAL(&s_mux);
+#endif
     s_app.running = true;
     if (r->kind == REQ_RUN_BYTES) {
         snprintf(s_app.id, sizeof(s_app.id), "%s", r->id);
