@@ -4455,6 +4455,7 @@ static void on_apps(lv_event_t *e)
     muse_app_view_home();
 }
 
+static lv_obj_t *s_apps_sw;
 static void on_apps_sw(lv_event_t *e)
 {
     muse_settings_set_apps_on(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));   /* restarts */
@@ -4513,7 +4514,7 @@ static void build_home(lv_obj_t *tile)
 #endif
     icon_row(list, MUSE_ICON_HOME, "Muse", &s_home_hatch, on_nav, (void *)&HATCH);
 #if CONFIG_MUSE_APP_VIEW
-    switch_row(list, "Run apps", muse_settings_apps_on(), on_apps_sw);
+    s_apps_sw = switch_row(list, "Run apps", muse_settings_apps_on(), on_apps_sw);
     if (muse_settings_apps_on()) {
         row(list, LV_SYMBOL_LIST, "Apps", NULL, on_apps, NULL);
     }
@@ -4883,6 +4884,9 @@ static lv_obj_t *named(const char *what)
 {
     if (!strcmp(what, "back")) return s_current ? lv_obj_get_user_data(s_current) : NULL;   /* the title's chevron */
     if (!strcmp(what, "about.fw")) return s_about_fw ? lv_obj_get_parent(s_about_fw) : NULL;
+#if CONFIG_MUSE_APP_VIEW
+    if (!strcmp(what, "apps.switch")) return s_apps_sw;
+#endif
     if (!strcmp(what, "developer")) return s_home_dev;
     if (!strcmp(what, "dev.switch")) return s_dev_sw;
     if (!strcmp(what, "dev.tests")) return s_dev_tests;

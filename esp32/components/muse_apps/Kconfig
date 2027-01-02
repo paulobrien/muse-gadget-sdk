@@ -51,6 +51,16 @@ menu "Muse apps"
             Apps stay off until the person turns on Run apps in Settings (or
             the menu): only then is Muse offered the app commands.
 
+    config MUSE_APPS_MIN_BUDGET_KB
+        int "Minimum app budget (KiB)"
+        depends on MUSE_WASM_APPS
+        range 256 1024
+        default 1024
+        help
+            Permit small apps on devices with limited free PSRAM. The runtime
+            still sets a hard budget from free memory in 64 KiB pages and
+            reserves 1 MiB for the gadget. Larger apps may fail to load.
+
     # The rule in idf_component.yml that pulls in WAMR reads this. Unlike
     # MUSE_WASM_APPS, it's defined on every target, which the component
     # manager needs (a rule naming an undefined option fails the build).

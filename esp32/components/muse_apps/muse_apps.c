@@ -51,6 +51,9 @@
 #include "muse_ui.h"
 #include "muse_voice.h"
 #include "sdkconfig.h"
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+#include "muse_avatar_motion.h"
+#endif
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
 #endif
@@ -60,7 +63,7 @@ static const char *TAG = "muse_apps";
 
 #define APP_MAX_BYTES (256 * 1024)          /* limits.module_bytes */
 #define BUDGET_MAX_BYTES (2 * 1024 * 1024)  /* limits.budget_bytes: the most an app gets */
-#define BUDGET_MIN_BYTES (1024 * 1024)      /* less than this beside the reserve: no app runs */
+#define BUDGET_MIN_BYTES (CONFIG_MUSE_APPS_MIN_BUDGET_KB * 1024u)      /* less than this beside the reserve: no app runs */
 #define RESERVE_BYTES (1024 * 1024)         /* PSRAM left for the rest of the gadget */
 #define FETCH_TIMEOUT_MS 30000
 #define STOP_GRACE_MS 2000                  /* on_stop's saves may finish this long */
@@ -1583,7 +1586,15 @@ static void handle(req_t *r)
         break;
     case REQ_RUN_VM:
     case REQ_RUN_BYTES:
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+        /* Park the face decoder before budgeting the app. Retain its last
+         * frame for failures. Balance the hold even on a timeout or a trap. */
+        muse_avatar_motion_yield(true);
+#endif
         run(r);
+#if CONFIG_MUSE_ENHANCED_UI && CONFIG_MUSE_AVATAR_ANIMATIONS
+        muse_avatar_motion_yield(false);
+#endif
         break;
     }
     free(r->bytes);
